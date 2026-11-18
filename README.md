@@ -26,8 +26,28 @@ The **Controllers** page on builds with controller profiles assigns a keyboard
 or gamepad to each port. Choose a port to change its bindings or restore its
 defaults. Port 1 starts on keyboard. The launcher saves assignments and bindings
 in `controllers.cfg` in the same profile.
-**Gameplay Diagnostics** on the Mods page is enabled by default. It saves a
-per-session CPU fallback manifest and can be turned off independently.
+**Gameplay Diagnostics** on the Mods page is enabled by default. Discovery
+builds save a per-session CPU fallback manifest. RecompCore builds record frame
+times and capture unresolved native dispatches.
+
+### RecompCore development launcher
+
+Use a separate `ECHOES_WORK_ROOT` for a RecompCore host with `--play` support.
+Place its original firmware receipt at `reference/ipl.json` and save the
+following as `echoes-build.json`, with absolute paths to the build receipts.
+
+```json
+{
+  "runtime": "recompcore",
+  "native_host": "D:/builds/echoes/host/native-build.json",
+  "native_module": "D:/builds/echoes/module/built.json",
+  "controller_profiles": true
+}
+```
+
+Use a native G2ME01 module and matching hardware GX host. Play verifies the
+module, host, renderer libraries, disc and firmware against their hashes before
+startup. The launcher uses its standard controller settings and memory card.
 
 ## Build the game runtime
 
