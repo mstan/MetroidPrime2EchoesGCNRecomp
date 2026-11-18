@@ -103,6 +103,18 @@ word of that table and subtract `0x03F4` for module 59 or `0x6FF0` for module
 
 [Module 59 symbol map](https://github.com/Phononenom/echoes/blob/d385ffc3b75768fb09d787281bd14677e544e4a5/config/G2ME01/rels/ScriptFrontEndDataNetwork/symbols.txt) · [Module 60 symbol map](https://github.com/Phononenom/echoes/blob/d385ffc3b75768fb09d787281bd14677e544e4a5/config/G2ME01/rels/ScriptGui/symbols.txt)
 
+The retail front end's arena records pair the multiplayer world and starting
+area IDs. The world names come from the original `Metroid6.pak` resource map.
+
+| Selector slot | Arena | World ID | Area ID |
+| --- | --- | --- | --- |
+| 0 | Sidehopper Station | `0xA50A80CC` | `0x02690DE1` |
+| 1 | Pipeline | `0x233E42BE` | `0x845DCF93` |
+| 2 | Spider Complex | `0x406ADD7F` | `0xE7095052` |
+| 3 | Crossfire Chaos | `0xE3B0C703` | `0x44D34A2E` |
+| 4 | Shooting Gallery | `0x7E19ED26` | `0xD97A600B` |
+| 5 | Spires | `0xAE171602` | `0x09749B2F` |
+
 Multiplayer qualification requires a rendered local match and independent
 input from all four players. The checkpoints help locate each stage of bring-up.
 For controlled input through the debug interface, controller ports are numbered
