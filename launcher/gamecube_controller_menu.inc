@@ -18,10 +18,19 @@ std::string gamecube_binding_label(gc_input::Binding binding) {
         return name ? name : "Button";
     }
     if (binding.kind == Kind::NegativeAxis || binding.kind == Kind::PositiveAxis) {
-        constexpr const char* names[] = {"Left stick X", "Left stick Y", "Right stick X",
-            "Right stick Y", "Left trigger", "Right trigger"};
-        const char* name = binding.code < static_cast<int>(std::size(names)) ? names[binding.code] : "Axis";
-        return std::string(name) + (binding.kind == Kind::PositiveAxis ? " +" : " −");
+        constexpr const char* directions[][2] = {
+            {"Left stick left", "Left stick right"},
+            {"Left stick up", "Left stick down"},
+            {"Right stick left", "Right stick right"},
+            {"Right stick up", "Right stick down"},
+        };
+        if (binding.code < static_cast<int>(std::size(directions)))
+            return directions[binding.code][binding.kind == Kind::PositiveAxis];
+        if (binding.code == SDL_GAMEPAD_AXIS_LEFT_TRIGGER)
+            return "Left trigger";
+        if (binding.code == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)
+            return "Right trigger";
+        return binding.kind == Kind::PositiveAxis ? "Positive axis" : "Negative axis";
     }
     return "Unbound";
 }
