@@ -376,6 +376,8 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
     env = environment(out, playback=not background)
     env.update(GCN_WINDOW_TITLE=PROFILE["name"], GCNLLR_NATIVE_CAPTURE="1" if diagnostics else "0",
                SDL_WINDOW_ACTIVATE_WHEN_SHOWN="0" if background else "1")
+    env.pop("GCNLLR_CONTROLLER_PROFILE", None)
+    env.pop("GCNLLR_FRAME_TIMES", None)
     controllers = profile / "controllers.cfg"
     if controllers.is_file() and receipt.get("controller_profiles"):
         env["GCNLLR_CONTROLLER_PROFILE"] = str(controllers)
