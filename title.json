@@ -7,6 +7,10 @@
   "rel_count": 86,
   "disc_sha256": "4ec7e7b3ed253e5de52e5112dc73a6709d8dd5ec3a9e3e30e460d80a9053f6c3",
   "apploader_sha256": "64daccb86c80a7ac267038c99d8cc689feba8689d5d27a3f3f1ef0e0001a2333",
+  "apploader_text_size": "0x1264",
+  "apploader_callbacks": [
+    {"address": "0x812FFF80", "file_offset": "0x228", "size": "0x4C"}
+  ],
   "dol_sha256": "7621e7571e0ee4e098a40bc8a0a3647811bd944e43025229426c7deae1760684",
   "dol_sha1": "6ef9b491d0cc08bc81a124fdedb8bfaec34d0010",
   "annotation_repository": "https://github.com/Phononenom/echoes",

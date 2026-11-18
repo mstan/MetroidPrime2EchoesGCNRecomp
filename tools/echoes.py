@@ -193,7 +193,10 @@ def build(work: Path, bios: Path, library: Path, jobs: int, discovery: bool, *,
         generated = discovery_firmware(machine, stamp)
         machine.configure(generated, bootstrap=True)
     else:
-        prepare_apploader(work, compiler, app, jobs)
+        callbacks = tuple((int(callback["address"], 0), int(callback["file_offset"], 0),
+                           int(callback["size"], 0)) for callback in PROFILE["apploader_callbacks"])
+        prepare_apploader(work, compiler, app, jobs,
+                          text_size=int(PROFILE["apploader_text_size"], 0), callbacks=callbacks)
         output = work / "native-dol"
         generated = output / "generated"
         generation_stamp = output / "identity.json"
@@ -248,7 +251,8 @@ def build(work: Path, bios: Path, library: Path, jobs: int, discovery: bool, *,
 
 
 def run(work: Path, bios: Path, disc: Path, session: str, port: int, blocks: int, *,
-        profile: Path | None = None, background: bool = True, diagnostics: bool = True) -> int:
+        profile: Path | None = None, background: bool = True, diagnostics: bool = True,
+        muted_audio: bool = False) -> int:
     from common import digest, environment, write_json
 
     if Path(session).name != session or session in ("", ".", ".."):
@@ -272,7 +276,7 @@ def run(work: Path, bios: Path, disc: Path, session: str, port: int, blocks: int
     out.mkdir(parents=True, exist_ok=False)
     storage = profile or out
     (out / "display-cache").mkdir()
-    env = environment(out, playback=not background)
+    env = environment(out, playback=not background or muted_audio)
     env.update(GCN_BOOT_BS1="1",
                GCN_BS1_REFERENCE=str(Path(stamp["generated"]).parents[1] / "descr.bin"),
                GCN_DSP_ROM=str(bios / "dsp_rom.bin"), GCN_DSP_COEF=str(bios / "dsp_coef.bin"),
@@ -377,6 +381,8 @@ def main() -> None:
     runner.add_argument("--session", required=True)
     runner.add_argument("--port", type=int, default=38977)
     runner.add_argument("--blocks", type=int, default=0, help="Guest block budget. Zero runs until quit.")
+    runner.add_argument("--muted-audio", action="store_true",
+                        help="Exercise host audio with silent output in the hidden QA window.")
     player = subparsers.add_parser("play", help="Launch with persistent player data.")
     player.add_argument("--work-root", type=Path, required=True)
     player.add_argument("--bios", type=Path, required=True)
@@ -401,7 +407,7 @@ def main() -> None:
         if not 1024 <= args.port <= 65535 or not 0 <= args.blocks <= 0xffffffff:
             parser.error("Invalid debug port or guest block budget")
         raise SystemExit(run(work, args.bios.resolve(), args.disc.resolve(), args.session,
-                             args.port, args.blocks))
+                             args.port, args.blocks, muted_audio=args.muted_audio))
     else:
         if args.port and not 1024 <= args.port <= 65535:
             parser.error("Invalid debug port")

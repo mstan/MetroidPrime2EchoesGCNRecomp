@@ -58,6 +58,7 @@ fallback and selects the DSP AOT catalog when captures are supplied.
 The runner keeps each session's memory card and SRAM in a new private directory.
 Use the engine's loopback probe for screenshots, input and shutdown. The runtime
 records interpreter fallback and code-page misses during discovery.
+Add `--muted-audio` to `run` to exercise host audio silently during hidden QA.
 Summarize a run with the engine's `misses` command. It writes
 `native-misses-summary.json` beside the journal and references each captured
 guest code page by its address and checksum.
@@ -75,6 +76,7 @@ original RELs and their hashes. [Disc configuration](https://github.com/Phononen
 | Address | Function or event |
 | --- | --- |
 | `0x81200258` | Retail disc apploader entry |
+| `0x812FFF80` | Cache-flush callback copied from retail apploader file offset `0x228` |
 | `0x8000328C` | DOL entry, `__start` |
 | `0x801EFB00` | Game `main` |
 | `0x8037748C` | `PADRead`, GameCube SDK controller polling |
