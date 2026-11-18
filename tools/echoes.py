@@ -50,7 +50,10 @@ def prepare(disc: Path, work: Path) -> Path:
         if hashlib.sha256(apploader).hexdigest() != PROFILE["apploader_sha256"]:
             raise ValueError("Apploader differs from the verified revision")
         image.seek(0)
-        if hashlib.file_digest(image, "sha256").hexdigest() != PROFILE["disc_sha256"]:
+        disc_hash = hashlib.sha256()
+        for block in iter(lambda: image.read(1024 * 1024), b""):
+            disc_hash.update(block)
+        if disc_hash.hexdigest() != PROFILE["disc_sha256"]:
             raise ValueError("Disc differs from the verified original")
     work.mkdir(parents=True, exist_ok=True)
     inputs = {work / "main.dol": payload, work / "apploader.img": apploader}
