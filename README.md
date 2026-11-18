@@ -54,6 +54,23 @@ original RELs and their hashes. [Disc configuration](https://github.com/Phononen
 | `0x8001E070` | `CMFGame::ActivateMultiplayerGui` |
 | `0x802226F0` | `CMultiplayerGui::Draw` |
 
+The front end loads two relocatable modules from `RelProd`. Their SHA-1
+hashes match the G2ME01 decompilation configuration above. For these
+checkpoints, add the offset to the module's current guest `.text` base.
+Once the module is linked, read the guest word at `0x80419520` for module 59
+or `0x804194D8` for module 60 to get its loader table pointer. Read the first
+word of that table and subtract `0x03F4` for module 59 or `0x6FF0` for module
+60 to get the `.text` base.
+
+| Module ID | `.text` offset | Function |
+| --- | --- | --- |
+| 59 | `0x18DC` | `CScriptFrontEndDataNetwork::HandleButtons` |
+| 60 | `0x0328` | `CScriptGuiPlayerJoinManager::SendControllerStates` |
+| 60 | `0x334C` | `CScriptGuiFrontEndScreen::StartMultiplayerGame` |
+| 60 | `0x7F54` | `CScriptGuiMenu::ProcessMenuInput` |
+
+[Module 59 symbol map](https://github.com/Phononenom/echoes/blob/d385ffc3b75768fb09d787281bd14677e544e4a5/config/G2ME01/rels/ScriptFrontEndDataNetwork/symbols.txt) · [Module 60 symbol map](https://github.com/Phononenom/echoes/blob/d385ffc3b75768fb09d787281bd14677e544e4a5/config/G2ME01/rels/ScriptGui/symbols.txt)
+
 Multiplayer qualification requires a rendered local match and independent
 input from both players. The checkpoints help locate each stage of bring-up.
 For controlled input through the debug interface, controller ports are numbered
