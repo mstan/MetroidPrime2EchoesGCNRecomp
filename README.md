@@ -89,6 +89,20 @@ guest code page by its address and checksum.
 python gcnllr/tools/gcnllr.py misses --work-root $work --session first-boot | Out-Null
 ```
 
+## Adaptive widescreen
+
+The launcher's **Fit to screen** mod is enabled by default. It fills the game
+window and changes the perspective of each local player's view as the window
+resizes. Two players use stacked views. Three and four players use the same
+quadrants, with the original game logo in the unused three-player quadrant.
+Disable the mod in **Mods** to use the original aspect behavior on the next
+launch.
+
+The verified G2ME01 revision uses `CGraphics::mPixelAspectRatio` at
+`0x80418AF8`. The native host derives the value from the window's pixel
+aspect relative to the current scanout. Echoes uses it when preparing each
+player's camera and visibility frustum. [Viewport setup](https://github.com/Phononenom/echoes/blob/d385ffc3b75768fb09d787281bd14677e544e4a5/src/MetroidPrime/CStateManager.cpp#L325)
+
 ## G2ME01 revision 0 checkpoints
 
 Use these addresses as loopback `checkpoint_arm` targets, or set

@@ -345,7 +345,8 @@ def lock_profile(profile: Path):
 
 
 def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: Path,
-                    session: str, port: int, *, background: bool, diagnostics: bool) -> int:
+                    session: str, port: int, *, background: bool, diagnostics: bool,
+                    fit_to_screen: bool) -> int:
     from common import environment, write_json
     from native_title import closure
 
@@ -378,13 +379,16 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
                SDL_WINDOW_ACTIVATE_WHEN_SHOWN="0" if background else "1")
     env.pop("GCNLLR_CONTROLLER_PROFILE", None)
     env.pop("GCNLLR_FRAME_TIMES", None)
+    env.pop("GCNLLR_DISPLAY_PIXEL_ASPECT", None)
+    if fit_to_screen:
+        env["GCNLLR_DISPLAY_PIXEL_ASPECT"] = PROFILE["display_pixel_aspect_address"]
     controllers = profile / "controllers.cfg"
     if controllers.is_file() and receipt.get("controller_profiles"):
         env["GCNLLR_CONTROLLER_PROFILE"] = str(controllers)
     if diagnostics:
         env["GCNLLR_FRAME_TIMES"] = str(out / "frame-times.csv")
     write_json(out / "session.json", {"build": inputs, "command": command,
-                                     "debug_port": port, "accepted": False})
+                                     "debug_port": port, "fit_to_screen": fit_to_screen, "accepted": False})
     with (out / "run.log").open("xb") as log:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         return subprocess.run(command, cwd=out, env=env, stdout=log,
@@ -392,7 +396,7 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
 
 
 def play(work: Path, bios: Path, disc: Path, profile: Path, port: int, *,
-         background: bool, diagnostics: bool) -> int:
+         background: bool, diagnostics: bool, fit_to_screen: bool) -> int:
     profile.mkdir(parents=True, exist_ok=True)
     session = f"play-{uuid4().hex}"
     try:
@@ -400,7 +404,8 @@ def play(work: Path, bios: Path, disc: Path, profile: Path, port: int, *,
             receipt = json.loads((work / "echoes-build.json").read_text(encoding="utf-8"))
             if receipt.get("runtime") == "recompcore":
                 code = play_recompcore(work, receipt, bios, disc, profile, session, port,
-                                       background=background, diagnostics=diagnostics)
+                                       background=background, diagnostics=diagnostics,
+                                       fit_to_screen=fit_to_screen)
             else:
                 code = run(work, bios, disc, session, port, 0, profile=profile,
                            background=background, diagnostics=diagnostics)
@@ -452,6 +457,7 @@ def main() -> None:
     player.add_argument("--port", type=int, default=0, help="Optional loopback debug port.")
     player.add_argument("--background", action="store_true", help="Hide and mute unattended QA.")
     player.add_argument("--no-diagnostics", action="store_true")
+    player.add_argument("--no-fit-to-screen", action="store_true")
     args = parser.parse_args()
     work = args.work_root.resolve()
     if args.command == "prepare":
@@ -475,7 +481,8 @@ def main() -> None:
             parser.error("Invalid debug port")
         raise SystemExit(play(work, args.bios.resolve(), args.disc.resolve(), args.profile.resolve(),
                               args.port, background=args.background,
-                              diagnostics=not args.no_diagnostics))
+                              diagnostics=not args.no_diagnostics,
+                              fit_to_screen=not args.no_fit_to_screen))
 
 
 if __name__ == "__main__":
