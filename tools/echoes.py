@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -98,7 +99,7 @@ def discovery_firmware(machine, stamp: dict) -> Path:
     return generated
 
 
-def build(work: Path, bios: Path, library: Path | None, jobs: int, discovery: bool) -> None:
+def build(work: Path, bios: Path, library: Path, jobs: int, discovery: bool) -> None:
     from common import digest, write_json
     from prepare_apploader import prepare as prepare_apploader
     from reference_build import ReferenceBuild
@@ -110,9 +111,14 @@ def build(work: Path, bios: Path, library: Path | None, jobs: int, discovery: bo
             raise ValueError(f"Prepare the verified original input first: {path}")
     if discovery and digest(bios / "ipl.bin") != DISCOVERY_IPL_SHA256:
         raise ValueError("The small discovery build requires the verified IPL revision")
-    if library is not None and not library.is_file():
+    if not library.is_file():
         raise FileNotFoundError(library)
     machine = ReferenceBuild(work, jobs, vulkan=False, coverage=True, native_gx=library)
+    display_cache = machine.base / "display-cache"
+    display_cache.mkdir(parents=True, exist_ok=True)
+    machine.env.update(GCNLLR_BACKGROUND="1", GCN_AUDIO_MUTE="1",
+                       SDL_WINDOW_ACTIVATE_WHEN_SHOWN="0", GCNLLR_DISPLAY_DATA=str(machine.base),
+                       GCNLLR_DISPLAY_CACHE=str(display_cache))
     machine.configure()
     machine.compile("dolrecomp")
     machine.compile("ipl_descramble")
@@ -147,8 +153,8 @@ def build(work: Path, bios: Path, library: Path | None, jobs: int, discovery: bo
         "compiler_sha256": compiler_sha256,
         "runner": str(machine.runner),
         "runner_sha256": digest(machine.runner),
-        "gx_library": str(library) if library else None,
-        "gx_library_sha256": digest(library) if library else None,
+        "gx_library": str(library),
+        "gx_library_sha256": digest(library),
         "generated": str(generated),
         "native_title": not discovery,
         "boot_route": "real-ipl-di-apploader-title",
@@ -162,14 +168,16 @@ def run(work: Path, bios: Path, disc: Path, session: str, port: int, blocks: int
     if Path(session).name != session or session in ("", ".", ".."):
         raise ValueError("Session must be a single new directory name")
     receipt = json.loads((work / "echoes-build.json").read_text(encoding="utf-8"))
-    if digest(disc) != PROFILE["disc_sha256"]:
-        raise ValueError("Disc differs from the verified original")
+    library = receipt.get("gx_library")
+    if not library:
+        raise ValueError("Build the Echoes runner with its native GX service first")
     runner = Path(receipt["runner"])
     if digest(runner) != receipt["runner_sha256"]:
         raise ValueError("Runner changed after build")
-    library = receipt["gx_library"]
-    if library and digest(Path(library)) != receipt["gx_library_sha256"]:
+    if digest(Path(library)) != receipt["gx_library_sha256"]:
         raise ValueError("GX service changed after build")
+    if digest(disc) != PROFILE["disc_sha256"]:
+        raise ValueError("Disc differs from the verified original")
     stamp = json.loads((work / "reference/ipl.json").read_text(encoding="utf-8"))
     for name, expected in stamp["identity"]["firmware"].items():
         if digest(bios / name) != expected:
@@ -185,14 +193,12 @@ def run(work: Path, bios: Path, disc: Path, session: str, port: int, blocks: int
                GCN_DISC=str(disc), GCN_DEBUG_PORT=str(port), GCN_DEBUG_HISTORY="0",
                GCN_PRESENT_STATS="1",
                GCN_AUDIO="0", GCN_AUDIO_MUTE="1", GCN_RTC_FIXED="803433600",
-               GCN_WINDOW="1" if library else "0", GCNLLR_BACKGROUND="1",
-               SDL_WINDOW_ACTIVATE_WHEN_SHOWN="0", GCN_GX_BACKEND="software",
+               GCN_WINDOW="1", GCNLLR_BACKGROUND="1", GCN_WINDOW_TITLE=PROFILE["name"],
+               SDL_WINDOW_ACTIVATE_WHEN_SHOWN="0",
                GCNLLR_DISPLAY_DATA=str(out), GCNLLR_DISPLAY_CACHE=str(out / "display-cache"),
                GCN_INTERP_JOURNAL=str(out / "native-misses.jsonl"),
                GCN_INTERP_BLOB_DIR=str(out / "pages"))
-    if library:
-        import os
-        env["PATH"] = str(Path(library).parent) + os.pathsep + env["PATH"]
+    env["PATH"] = str(Path(library).parent) + os.pathsep + env["PATH"]
     command = [str(runner), str(bios / "ipl.bin"), str(blocks)]
     write_json(out / "session.json", {"build": receipt, "command": command, "disc": str(disc),
                                      "debug_port": port, "accepted": False})
@@ -211,7 +217,7 @@ def main() -> None:
     producer = subparsers.add_parser("build")
     producer.add_argument("--work-root", type=Path, required=True)
     producer.add_argument("--bios", type=Path, required=True)
-    producer.add_argument("--gx-library", type=Path)
+    producer.add_argument("--gx-library", type=Path, required=True)
     producer.add_argument("--jobs", type=int, default=2)
     producer.add_argument("--discovery", action="store_true",
                           help="Compile the verified IPL boot pages and interpret the game during bring-up.")
@@ -229,7 +235,7 @@ def main() -> None:
     elif args.command == "build":
         if args.jobs < 1:
             parser.error("--jobs must be positive")
-        build(work, args.bios.resolve(), args.gx_library and args.gx_library.resolve(), args.jobs,
+        build(work, args.bios.resolve(), args.gx_library.resolve(), args.jobs,
               args.discovery)
     else:
         if not 1024 <= args.port <= 65535 or not 0 <= args.blocks <= 0xffffffff:

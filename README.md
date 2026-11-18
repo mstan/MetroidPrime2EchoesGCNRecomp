@@ -10,21 +10,21 @@ firmware. Keep extracted content, generated code, saves and logs outside Git.
 
 ```powershell
 $disc = '\\SERVER\GAMES\gcn\Metroid Prime 2 - Echoes (USA).iso'
-$work = 'G:/Temp/Codex/MetroidPrime2Echoes'
+$work = 'G:/Temp/Codex/MetroidPrime2Echoes/discovery-native-gx'
+$gx = 'G:/Temp/Codex/MetroidPrime2Echoes/gx-build/gcnllr-services/gcnllr-native-gx.dll'
 python tools/echoes.py prepare --disc $disc --work-root $work
-python tools/echoes.py build --discovery --work-root $work --bios F:/Projects/gcnrecomp/bios
+python tools/echoes.py build --discovery --work-root $work --bios F:/Projects/gcnrecomp/bios --gx-library $gx
 python tools/echoes.py run --disc $disc --work-root $work --bios F:/Projects/gcnrecomp/bios --session first-boot
 ```
 
 The producer verifies the original disc, apploader and DOL hashes. The
 discovery build compiles selected boot code from the verified IPL, interprets
 the other guest code and records native dispatch misses. The full build also
-compiles the retail apploader and DOL. Supply a compatible GameCube native GX
-service with `--gx-library`. The reference build uses the software renderer
-and DSP LLE.
+compiles the retail apploader and DOL. Both builds use the GameCube native GX
+service and DSP LLE.
 
 ```powershell
-python tools/echoes.py build --work-root $work --bios F:/Projects/gcnrecomp/bios
+python tools/echoes.py build --work-root $work --bios F:/Projects/gcnrecomp/bios --gx-library $gx
 ```
 The runner keeps each session's memory card and SRAM in a new private directory.
 Use the engine's loopback probe for screenshots, input and shutdown. The runtime
