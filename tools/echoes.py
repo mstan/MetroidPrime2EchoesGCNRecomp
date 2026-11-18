@@ -2,6 +2,7 @@
 """Prepare the verified original Echoes disc and build mixed-native discovery."""
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -9,6 +10,7 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
+from uuid import uuid4
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -162,7 +164,8 @@ def build(work: Path, bios: Path, library: Path, jobs: int, discovery: bool) -> 
     })
 
 
-def run(work: Path, bios: Path, disc: Path, session: str, port: int, blocks: int) -> int:
+def run(work: Path, bios: Path, disc: Path, session: str, port: int, blocks: int, *,
+        profile: Path | None = None, background: bool = True, diagnostics: bool = True) -> int:
     from common import digest, environment, write_json
 
     if Path(session).name != session or session in ("", ".", ".."):
@@ -182,30 +185,83 @@ def run(work: Path, bios: Path, disc: Path, session: str, port: int, blocks: int
     for name, expected in stamp["identity"]["firmware"].items():
         if digest(bios / name) != expected:
             raise ValueError(f"Firmware differs from the compiled input: {name}")
-    out = work / "sessions" / session
-    (out / "pages").mkdir(parents=True, exist_ok=False)
+    out = (profile or work) / "sessions" / session
+    out.mkdir(parents=True, exist_ok=False)
+    storage = profile or out
     (out / "display-cache").mkdir()
-    env = environment(out)
+    env = environment(out, playback=not background)
     env.update(GCN_BOOT_BS1="1",
                GCN_BS1_REFERENCE=str(Path(stamp["generated"]).parents[1] / "descr.bin"),
                GCN_DSP_ROM=str(bios / "dsp_rom.bin"), GCN_DSP_COEF=str(bios / "dsp_coef.bin"),
-               GCN_SRAM_FILE=str(out / "SRAM.raw"), GCN_MEMCARD_A=str(out / "MemoryCardA.raw"),
+               GCN_SRAM_FILE=str(storage / "SRAM.raw"), GCN_MEMCARD_A=str(storage / "MemoryCardA.raw"),
                GCN_DISC=str(disc), GCN_DEBUG_PORT=str(port), GCN_DEBUG_HISTORY="0",
                GCN_PRESENT_STATS="1",
-               GCN_AUDIO="0", GCN_AUDIO_MUTE="1", GCN_RTC_FIXED="803433600",
-               GCN_WINDOW="1", GCNLLR_BACKGROUND="1", GCN_WINDOW_TITLE=PROFILE["name"],
-               SDL_WINDOW_ACTIVATE_WHEN_SHOWN="0",
-               GCNLLR_DISPLAY_DATA=str(out), GCNLLR_DISPLAY_CACHE=str(out / "display-cache"),
-               GCN_INTERP_JOURNAL=str(out / "native-misses.jsonl"),
-               GCN_INTERP_BLOB_DIR=str(out / "pages"))
+               GCN_AUDIO_MUTE="1" if background else "0",
+               GCNLLR_BACKGROUND="1" if background else "0",
+               GCN_WINDOW="1", GCN_WINDOW_TITLE=PROFILE["name"],
+               SDL_WINDOW_ACTIVATE_WHEN_SHOWN="0" if background else "1",
+               GCNLLR_DISPLAY_DATA=str(storage), GCNLLR_DISPLAY_CACHE=str(out / "display-cache"))
+    if background:
+        env["GCN_RTC_FIXED"] = "803433600"
+    else:
+        env.pop("GCN_RTC_FIXED", None)
+    journal = out / "native-misses.jsonl"
+    if diagnostics:
+        (out / "pages").mkdir()
+        env.update(GCN_INTERP_JOURNAL=str(journal), GCN_INTERP_BLOB_DIR=str(out / "pages"))
+    else:
+        for key in ("GCN_INTERP_JOURNAL", "GCN_INTERP_BLOB_DIR", "GCN_INTERP_LOG_NATIVE_MISSES"):
+            env.pop(key, None)
     env["PATH"] = str(Path(library).parent) + os.pathsep + env["PATH"]
     command = [str(runner), str(bios / "ipl.bin"), str(blocks)]
     write_json(out / "session.json", {"build": receipt, "command": command, "disc": str(disc),
                                      "debug_port": port, "accepted": False})
-    print(f"Session log: {out / 'run.log'}", flush=True)
+    if sys.stdout is not None:
+        print(f"Session log: {out / 'run.log'}", flush=True)
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if profile else 0
     with (out / "run.log").open("xb") as log:
-        return subprocess.run(command, cwd=out, env=env, stdout=log,
-                              stderr=subprocess.STDOUT).returncode
+        code = subprocess.run(command, cwd=out, env=env, stdout=log,
+                              stderr=subprocess.STDOUT, creationflags=flags).returncode
+    if profile is not None and diagnostics and journal.is_file():
+        from cpu_coverage import summarize_journal
+        write_json(out / "native-misses-summary.json", summarize_journal(journal))
+    return code
+
+
+@contextmanager
+def lock_profile(profile: Path):
+    # Keep the lock until the runtime has flushed its shared SRAM and card.
+    with (profile / "game.lock").open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+            lock.seek(0)
+            try:
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as error:
+                raise RuntimeError("This Echoes profile is already in use.") from error
+        else:
+            import fcntl
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise RuntimeError("This Echoes profile is already in use.") from error
+        yield
+
+
+def play(work: Path, bios: Path, disc: Path, profile: Path, port: int, *,
+         background: bool, diagnostics: bool) -> int:
+    profile.mkdir(parents=True, exist_ok=True)
+    session = f"play-{uuid4().hex}"
+    try:
+        with lock_profile(profile):
+            code = run(work, bios, disc, session, port, 0, profile=profile,
+                       background=background, diagnostics=diagnostics)
+            if code:
+                raise RuntimeError(f"Runtime exited with code {code}. See sessions/{session}/run.log.")
+        return 0
+    except (OSError, ValueError, RuntimeError, KeyError) as error:
+        (profile / "play-error.log").write_text(f"{error}\n", encoding="utf-8")
+        return 1
 
 
 def main() -> None:
@@ -228,6 +284,14 @@ def main() -> None:
     runner.add_argument("--session", required=True)
     runner.add_argument("--port", type=int, default=38977)
     runner.add_argument("--blocks", type=int, default=0, help="Guest block budget. Zero runs until quit.")
+    player = subparsers.add_parser("play", help="Launch with persistent player data.")
+    player.add_argument("--work-root", type=Path, required=True)
+    player.add_argument("--bios", type=Path, required=True)
+    player.add_argument("--disc", type=Path, required=True)
+    player.add_argument("--profile", type=Path, required=True)
+    player.add_argument("--port", type=int, default=0, help="Optional loopback debug port.")
+    player.add_argument("--background", action="store_true", help="Hide and mute unattended QA.")
+    player.add_argument("--no-diagnostics", action="store_true")
     args = parser.parse_args()
     work = args.work_root.resolve()
     if args.command == "prepare":
@@ -237,11 +301,17 @@ def main() -> None:
             parser.error("--jobs must be positive")
         build(work, args.bios.resolve(), args.gx_library.resolve(), args.jobs,
               args.discovery)
-    else:
+    elif args.command == "run":
         if not 1024 <= args.port <= 65535 or not 0 <= args.blocks <= 0xffffffff:
             parser.error("Invalid debug port or guest block budget")
         raise SystemExit(run(work, args.bios.resolve(), args.disc.resolve(), args.session,
                              args.port, args.blocks))
+    else:
+        if args.port and not 1024 <= args.port <= 65535:
+            parser.error("Invalid debug port")
+        raise SystemExit(play(work, args.bios.resolve(), args.disc.resolve(), args.profile.resolve(),
+                              args.port, background=args.background,
+                              diagnostics=not args.no_diagnostics))
 
 
 if __name__ == "__main__":

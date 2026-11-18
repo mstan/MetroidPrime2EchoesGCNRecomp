@@ -8,6 +8,25 @@ Initialize the engine and its shared cores with
 `git submodule update --init --recursive`. Use your original disc and GameCube
 firmware. Keep extracted content, generated code, saves and logs outside Git.
 
+## Launcher
+
+Build the native GX runner using the steps below, then build the recomp-ui
+launcher with your SDL3 CMake package.
+
+```powershell
+cmake -S . -B build/launcher -DECHOES_WORK_ROOT=$work -DSDL3_DIR=$sdl3
+cmake --build build/launcher --config Release --parallel 2
+```
+
+Open **Metroid Prime 2 Echoes.exe** from the launcher build directory. Choose the
+original USA revision 0 disc image and the verified GameCube `ipl.bin`. Keep
+`dsp_rom.bin` and `dsp_coef.bin` beside the IPL. The launcher remembers the paths
+and keeps the GameCube memory card and SRAM in the title's player profile.
+**Gameplay Diagnostics** on the Mods page is enabled by default. It saves a
+per-session CPU fallback manifest and can be turned off independently.
+
+## Build the game runtime
+
 ```powershell
 $disc = '\\SERVER\GAMES\gcn\Metroid Prime 2 - Echoes (USA).iso'
 $work = 'G:/Temp/Codex/MetroidPrime2Echoes/discovery-native-gx'

@@ -1,0 +1,75 @@
+cmake_minimum_required(VERSION 3.25)
+project(EchoesLauncher LANGUAGES C CXX)
+
+set(ECHOES_WORK_ROOT "" CACHE PATH "Echoes work root containing echoes-build.json")
+if(NOT EXISTS "${ECHOES_WORK_ROOT}/echoes-build.json")
+    message(FATAL_ERROR "Set ECHOES_WORK_ROOT to a built Echoes work directory")
+endif()
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+find_package(SDL3 CONFIG REQUIRED)
+
+set(ui "${CMAKE_CURRENT_SOURCE_DIR}/third_party/recomp-ui")
+set(RECOMP_UI_ROOT "${ui}" CACHE PATH "Pinned recomp-ui source" FORCE)
+set(RECOMP_UI_SDL3 ON CACHE BOOL "SDL3 launcher" FORCE)
+set(RECOMP_UI_ENABLE_MODS ON CACHE BOOL "Echoes gameplay diagnostics" FORCE)
+include("${ui}/recomp_ui.cmake")
+include(launcher/gamecube_ui.cmake)
+
+set(ECHOES_PYTHON "${Python3_EXECUTABLE}")
+if(WIN32)
+    get_filename_component(python_bin "${Python3_EXECUTABLE}" DIRECTORY)
+    if(EXISTS "${python_bin}/pythonw.exe")
+        set(ECHOES_PYTHON "${python_bin}/pythonw.exe")
+    endif()
+endif()
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/title.json" title)
+foreach(key IN ITEMS name disc_id disc_number revision disc_size)
+    string(JSON ECHOES_${key} GET "${title}" ${key})
+endforeach()
+file(READ "${ECHOES_WORK_ROOT}/reference/ipl.json" firmware)
+string(JSON ECHOES_IPL_SHA256 GET "${firmware}" identity firmware "ipl.bin")
+string(JSON ECHOES_DSP_ROM_SHA256 GET "${firmware}" identity firmware "dsp_rom.bin")
+string(JSON ECHOES_DSP_COEF_SHA256 GET "${firmware}" identity firmware "dsp_coef.bin")
+configure_file(launcher/build_config.h.in build_config.h @ONLY)
+
+add_executable(echoes_launcher launcher/main.cpp)
+set_target_properties(echoes_launcher PROPERTIES OUTPUT_NAME "Metroid Prime 2 Echoes")
+target_include_directories(echoes_launcher PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(echoes_launcher PRIVATE SDL3::SDL3)
+if(WIN32 AND CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
+    # CMake embeds the manifest itself for the clang++ driver on Windows.
+    target_sources(echoes_launcher PRIVATE "${ui}/windows/recomp_utf8.manifest")
+    if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
+        # The shared manifest already declares asInvoker. Keep lld from
+        # merging a second UAC element into that declaration.
+        target_link_options(echoes_launcher PRIVATE "LINKER:/MANIFESTUAC:NO")
+    endif()
+endif()
+recomp_target_launcher_ui(echoes_launcher CONSOLE gamecube)
+if(WIN32)
+    set_target_properties(echoes_launcher PROPERTIES WIN32_EXECUTABLE TRUE)
+    if(MSVC)
+        target_compile_options(echoes_launcher PRIVATE /utf-8)
+    endif()
+    if(TARGET SDL3::SDL3-shared)
+        add_custom_command(TARGET echoes_launcher POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                $<TARGET_FILE:SDL3::SDL3-shared> $<TARGET_FILE_DIR:echoes_launcher>)
+    endif()
+endif()
+
+foreach(notice IN ITEMS LICENSE src/third_party/imgui/LICENSE.txt
+        assets/common/fonts/NOTICE.md assets/common/img/NOTICE.md)
+    get_filename_component(directory "${notice}" DIRECTORY)
+    add_custom_command(TARGET echoes_launcher POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:echoes_launcher>/licenses/recomp-ui/${directory}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ui}/${notice}" "$<TARGET_FILE_DIR:echoes_launcher>/licenses/recomp-ui/${notice}"
+        VERBATIM)
+endforeach()
+if(EXISTS "${SDL3_DIR}/../licenses/SDL3/LICENSE.txt")
+    add_custom_command(TARGET echoes_launcher POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:echoes_launcher>/licenses/SDL3"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${SDL3_DIR}/../licenses/SDL3/LICENSE.txt"
+            "$<TARGET_FILE_DIR:echoes_launcher>/licenses/SDL3/LICENSE.txt"
+        VERBATIM)
+endif()

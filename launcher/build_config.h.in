@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+
+inline constexpr char title_name[] = "@ECHOES_name@";
+inline constexpr char disc_id[] = "@ECHOES_disc_id@";
+inline constexpr int disc_number = @ECHOES_disc_number@;
+inline constexpr int disc_revision = @ECHOES_revision@;
+inline constexpr unsigned long long disc_size = @ECHOES_disc_size@;
+inline constexpr char ipl_sha256[] = "@ECHOES_IPL_SHA256@";
+inline constexpr char dsp_rom_sha256[] = "@ECHOES_DSP_ROM_SHA256@";
+inline constexpr char dsp_coef_sha256[] = "@ECHOES_DSP_COEF_SHA256@";
+inline constexpr char python_path[] = R"(@ECHOES_PYTHON@)";
+inline constexpr char runner_script[] = R"(@CMAKE_CURRENT_SOURCE_DIR@/tools/echoes.py)";
+inline constexpr char work_root[] = R"(@ECHOES_WORK_ROOT@)";
