@@ -6,63 +6,85 @@
 #include <array>
 #include <cmath>
 
+namespace gamecube_background {
+using Outline = std::array<ImVec2, 8>;
+
+// A near-frontal glass face, with an offset second face showing the depth of
+// the cube. The local shape and perspective are constant for the whole idle.
+inline Outline face(ImVec2 center, float radius, float inset) {
+    constexpr std::array<ImVec2, 8> bevel{{
+        {-.89f, -1}, {.89f, -1}, {1, -.89f}, {1, .89f},
+        {.89f, 1}, {-.89f, 1}, {-1, .89f}, {-1, -.89f},
+    }};
+    Outline result;
+    for (size_t i = 0; i < bevel.size(); ++i) {
+        const auto [x, y] = bevel[i];
+        const float extent = radius * (1 - inset);
+        result[i] = {center.x + extent * (.93f * x - .10f * y),
+                     center.y + extent * (.085f * x + y)};
+    }
+    return result;
+}
+
+inline void glass(ImDrawList* draw, const Outline& outline, ImU32 light, ImU32 dark) {
+    const int first = draw->VtxBuffer.Size;
+    draw->AddConvexPolyFilled(outline.data(), static_cast<int>(outline.size()), light);
+    const ImVec2 from = outline[0], to = outline[4];
+    const ImVec2 axis(to.x - from.x, to.y - from.y);
+    const float length_squared = axis.x * axis.x + axis.y * axis.y;
+    if (length_squared <= 0)
+        return;
+    const ImVec4 start = ImGui::ColorConvertU32ToFloat4(light);
+    const ImVec4 end = ImGui::ColorConvertU32ToFloat4(dark);
+    for (int i = first; i < draw->VtxBuffer.Size; ++i) {
+        ImDrawVert& vertex = draw->VtxBuffer[i];
+        const float distance = (vertex.pos.x - from.x) * axis.x + (vertex.pos.y - from.y) * axis.y;
+        const float t = std::clamp(distance / length_squared, 0.0f, 1.0f);
+        const ImVec4 color(start.x + (end.x - start.x) * t, start.y + (end.y - start.y) * t,
+                          start.z + (end.z - start.z) * t, 0);
+        vertex.col = ImGui::ColorConvertFloat4ToU32(color) | (vertex.col & IM_COL32_A_MASK);
+    }
+}
+
+inline void edge(ImDrawList* draw, const Outline& outline, ImU32 color, float thickness) {
+    draw->AddPolyline(outline.data(), static_cast<int>(outline.size()), color, thickness,
+                      ImDrawFlags_Closed);
+}
+}
+
 inline void draw_gamecube_background(ImDrawList* draw, ImVec2 origin, ImVec2 size, double time) {
+    using namespace gamecube_background;
     const ImVec2 corner(origin.x + size.x, origin.y + size.y);
     draw->AddRectFilledMultiColor(origin, corner, IM_COL32(13, 10, 29, 255),
-        IM_COL32(33, 21, 66, 255), IM_COL32(19, 13, 42, 255), IM_COL32(9, 7, 20, 255));
+        IM_COL32(28, 18, 56, 255), IM_COL32(17, 12, 37, 255), IM_COL32(9, 7, 20, 255));
 
     const float scale = std::min(size.x, size.y);
-    const float center_x = origin.x + size.x * .63f;
-    const float center_y = origin.y + size.y * .47f + scale * .025f * std::sin(time * .8);
+    const ImVec2 anchor(origin.x + size.x * .65f, origin.y + size.y * .49f);
     for (int ring = 1; ring <= 16; ++ring) {
         const float radius = scale * (.08f + ring * .019f);
-        draw->AddCircleFilled(ImVec2(center_x, center_y), radius, IM_COL32(89, 64, 168, 4), 64);
+        draw->AddCircleFilled(anchor, radius, IM_COL32(84, 64, 166, 4), 64);
     }
 
-    struct Point { float x, y, z; };
-    struct Face { std::array<int, 4> vertices; ImU32 color; float depth = 0; };
-    constexpr std::array<Point, 8> corners{{
-        {-1,-1,-1}, {1,-1,-1}, {1,1,-1}, {-1,1,-1},
-        {-1,-1,1}, {1,-1,1}, {1,1,1}, {-1,1,1},
-    }};
-    std::array<Face, 6> faces{{
-        {{0,1,2,3}, IM_COL32(101, 71, 174, 204)},
-        {{5,4,7,6}, IM_COL32(73, 50, 135, 204)},
-        {{4,0,3,7}, IM_COL32(67, 45, 123, 204)},
-        {{1,5,6,2}, IM_COL32(85, 58, 156, 204)},
-        {{4,5,1,0}, IM_COL32(115, 89, 194, 204)},
-        {{3,2,6,7}, IM_COL32(47, 34, 93, 204)},
-    }};
+    const float radius = scale * .236f;
+    const float bob = scale * .017f * static_cast<float>(std::sin(time * .90));
+    const ImVec2 center(anchor.x, anchor.y + bob);
+    const ImVec2 back(center.x + radius * .053f, center.y - radius * .069f);
+    const Outline rear = face(back, radius, 0);
+    glass(draw, rear, IM_COL32(56, 94, 112, 122), IM_COL32(33, 28, 81, 122));
+    edge(draw, rear, IM_COL32(114, 141, 176, 154), 1.5f);
 
-    const float yaw = static_cast<float>(time * .32 + .56);
-    const float pitch = .34f + .07f * std::sin(time * .45);
-    const float cy = std::cos(yaw), sy = std::sin(yaw);
-    const float cp = std::cos(pitch), sp = std::sin(pitch);
-    std::array<ImVec2, 8> projected;
-    std::array<float, 8> depth;
-    for (size_t i = 0; i < corners.size(); ++i) {
-        const auto [x, y, z] = corners[i];
-        const float rx = x * cy + z * sy;
-        const float rz = z * cy - x * sy;
-        depth[i] = y * sp + rz * cp;
-        const float zoom = scale * .19f / (1.0f + depth[i] * .15f);
-        projected[i] = {center_x + rx * zoom, center_y + (y * cp - rz * sp) * zoom};
-    }
+    const Outline outer = face(center, radius, 0);
+    const Outline polished = face(center, radius, .025f);
+    const Outline bevel = face(center, radius, .064f);
+    const Outline panel = face(center, radius, .095f);
+    glass(draw, outer, IM_COL32(89, 126, 126, 190), IM_COL32(36, 27, 100, 190));
+    glass(draw, polished, IM_COL32(139, 167, 172, 149), IM_COL32(66, 56, 147, 149));
+    glass(draw, bevel, IM_COL32(34, 53, 76, 220), IM_COL32(23, 17, 61, 220));
+    glass(draw, panel, IM_COL32(77, 113, 110, 185), IM_COL32(33, 23, 82, 185));
 
-    for (auto& face : faces)
-        for (int vertex : face.vertices)
-            face.depth += depth[vertex];
-    std::sort(faces.begin(), faces.end(), [](const Face& a, const Face& b) { return a.depth > b.depth; });
-
-    for (const auto& face : faces) {
-        ImVec2 screen[4];
-        for (size_t i = 0; i < 4; ++i)
-            screen[i] = projected[face.vertices[i]];
-        const float cross = (screen[1].x - screen[0].x) * (screen[2].y - screen[0].y) -
-                            (screen[1].y - screen[0].y) * (screen[2].x - screen[0].x);
-        if (cross <= 0)
-            continue;
-        draw->AddConvexPolyFilled(screen, 4, face.color);
-        draw->AddPolyline(screen, 4, IM_COL32(184, 160, 252, 138), 1.3f, ImDrawFlags_Closed);
-    }
+    edge(draw, outer, IM_COL32(181, 181, 228, 145), 1.35f);
+    edge(draw, panel, IM_COL32(149, 161, 201, 92), 1.3f);
+    draw->AddLine(polished[0], polished[1], IM_COL32(210, 236, 226, 162), 2.0f);
+    draw->AddLine(polished[7], polished[0], IM_COL32(194, 221, 219, 140), 1.7f);
+    draw->AddLine(polished[4], polished[5], IM_COL32(133, 114, 224, 147), 2.0f);
 }
