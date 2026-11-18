@@ -12,6 +12,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = json.loads((ROOT / "title.json").read_text(encoding="utf-8"))
+DISCOVERY_IPL_SHA256 = "d32721f136943f8d8a5e6e38de6e9cc216492d4e21dee111176b8f13c9d85866"
 sys.path.insert(0, str(ROOT / "gcnllr/tools"))
 
 
@@ -67,7 +68,37 @@ def prepare(disc: Path, work: Path) -> Path:
     return work / "main.dol"
 
 
-def build(work: Path, bios: Path, library: Path | None, jobs: int) -> None:
+def discovery_firmware(machine, stamp: dict) -> Path:
+    from common import write_json
+
+    firmware = Path(stamp["generated"]).parents[1]
+    output = firmware / "echoes-discovery"
+    identity = {"firmware": stamp["identity"], "layout": 1}
+    receipt = output / "identity.json"
+    generated = output / "generated"
+    if (receipt.is_file() and json.loads(receipt.read_text()) == identity
+            and (generated / "generated.h").is_file()):
+        return generated
+
+    output.mkdir(parents=True, exist_ok=True)
+    segments = [("0x80000000", firmware / "lowmem.bin")]
+    with (firmware / "postdma.bin").open("rb") as capture:
+        # The handoff page keeps executing while the IPL erases its RAM.
+        # The delay page accounts for most interpreted IPL boot instructions.
+        for address in (0x81300000, 0x81338000):
+            capture.seek(address - 0x81200000)
+            data = capture.read(4096)
+            if len(data) != 4096:
+                raise ValueError(f"Missing captured IPL page 0x{address:08X}")
+            page = output / f"{address:08x}.bin"
+            page.write_bytes(data)
+            segments.append((hex(address), page))
+    generated = machine.generate(firmware / "bs1.bin", output, "0xFFF00100", "0xFFF00100", segments)
+    write_json(receipt, identity)
+    return generated
+
+
+def build(work: Path, bios: Path, library: Path | None, jobs: int, discovery: bool) -> None:
     from common import digest, write_json
     from prepare_apploader import prepare as prepare_apploader
     from reference_build import ReferenceBuild
@@ -77,6 +108,8 @@ def build(work: Path, bios: Path, library: Path | None, jobs: int) -> None:
     for path, expected in ((dol, PROFILE["dol_sha256"]), (app, PROFILE["apploader_sha256"])):
         if not path.is_file() or digest(path) != expected:
             raise ValueError(f"Prepare the verified original input first: {path}")
+    if discovery and digest(bios / "ipl.bin") != DISCOVERY_IPL_SHA256:
+        raise ValueError("The small discovery build requires the verified IPL revision")
     if library is not None and not library.is_file():
         raise FileNotFoundError(library)
     machine = ReferenceBuild(work, jobs, vulkan=False, coverage=True, native_gx=library)
@@ -86,32 +119,38 @@ def build(work: Path, bios: Path, library: Path | None, jobs: int) -> None:
     machine.firmware(bios, link=False)
     stamp = json.loads((machine.base / "ipl.json").read_text())
     compiler = machine.build / "reference/compiler" / ("dolrecomp" + machine.suffix)
-    prepare_apploader(work, compiler, app, jobs)
-    output = work / "native-dol"
-    generated = output / "generated"
-    generation_stamp = output / "identity.json"
-    chunk_instructions = "1024"
-    identity = {"dol": PROFILE["dol_sha256"], "compiler": digest(compiler),
-                "chunk_instructions": chunk_instructions}
-    previous = json.loads(generation_stamp.read_text()) if generation_stamp.is_file() else None
-    if previous != identity or not (generated / "generated.h").is_file():
-        machine.command("generate-echoes", [compiler, "--gamecube", dol, output,
-                                           "--chunk-instructions", chunk_instructions, "-j", jobs])
-        if not (generated / "generated.h").is_file():
-            raise RuntimeError("The compiler produced no Echoes DOL module")
-        write_json(generation_stamp, identity)
-    machine.configure(Path(stamp["generated"]), generated, dol)
+    compiler_sha256 = digest(compiler)
+    if discovery:
+        generated = discovery_firmware(machine, stamp)
+        machine.configure(generated, bootstrap=True)
+    else:
+        prepare_apploader(work, compiler, app, jobs)
+        output = work / "native-dol"
+        generated = output / "generated"
+        generation_stamp = output / "identity.json"
+        chunk_instructions = "1024"
+        identity = {"dol": PROFILE["dol_sha256"], "compiler": compiler_sha256,
+                    "chunk_instructions": chunk_instructions}
+        previous = json.loads(generation_stamp.read_text()) if generation_stamp.is_file() else None
+        if previous != identity or not (generated / "generated.h").is_file():
+            machine.command("generate-echoes", [compiler, "--gamecube", dol, output,
+                                               "--chunk-instructions", chunk_instructions, "-j", jobs])
+            if not (generated / "generated.h").is_file():
+                raise RuntimeError("The compiler produced no Echoes DOL module")
+            write_json(generation_stamp, identity)
+        machine.configure(Path(stamp["generated"]), generated, dol)
     machine.compile("gcn_boot")
     write_json(work / "echoes-build.json", {
         "disc_sha256": PROFILE["disc_sha256"],
         "dol_sha256": PROFILE["dol_sha256"],
         "apploader_sha256": PROFILE["apploader_sha256"],
-        "compiler_sha256": identity["compiler"],
+        "compiler_sha256": compiler_sha256,
         "runner": str(machine.runner),
         "runner_sha256": digest(machine.runner),
         "gx_library": str(library) if library else None,
         "gx_library_sha256": digest(library) if library else None,
         "generated": str(generated),
+        "native_title": not discovery,
         "boot_route": "real-ipl-di-apploader-title",
         "execution": "native-first-fallback",
     })
@@ -174,6 +213,8 @@ def main() -> None:
     producer.add_argument("--bios", type=Path, required=True)
     producer.add_argument("--gx-library", type=Path)
     producer.add_argument("--jobs", type=int, default=2)
+    producer.add_argument("--discovery", action="store_true",
+                          help="Compile the verified IPL boot pages and interpret the game during bring-up.")
     runner = subparsers.add_parser("run")
     runner.add_argument("--work-root", type=Path, required=True)
     runner.add_argument("--bios", type=Path, required=True)
@@ -188,7 +229,8 @@ def main() -> None:
     elif args.command == "build":
         if args.jobs < 1:
             parser.error("--jobs must be positive")
-        build(work, args.bios.resolve(), args.gx_library and args.gx_library.resolve(), args.jobs)
+        build(work, args.bios.resolve(), args.gx_library and args.gx_library.resolve(), args.jobs,
+              args.discovery)
     else:
         if not 1024 <= args.port <= 65535 or not 0 <= args.blocks <= 0xffffffff:
             parser.error("Invalid debug port or guest block budget")

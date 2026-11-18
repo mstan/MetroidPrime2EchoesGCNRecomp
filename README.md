@@ -12,15 +12,20 @@ firmware. Keep extracted content, generated code, saves and logs outside Git.
 $disc = '\\SERVER\GAMES\gcn\Metroid Prime 2 - Echoes (USA).iso'
 $work = 'G:/Temp/Codex/MetroidPrime2Echoes'
 python tools/echoes.py prepare --disc $disc --work-root $work
-python tools/echoes.py build --work-root $work --bios F:/Projects/gcnrecomp/bios
+python tools/echoes.py build --discovery --work-root $work --bios F:/Projects/gcnrecomp/bios
 python tools/echoes.py run --disc $disc --work-root $work --bios F:/Projects/gcnrecomp/bios --session first-boot
 ```
 
-The producer verifies the original disc, apploader and DOL hashes. It
-recompiles the apploader and DOL and links them into the mixed native discovery
-runner through the engine's real IPL bootstrap. Supply a compatible GameCube
-native GX service with `--gx-library`. The reference build uses the software
-renderer and DSP LLE.
+The producer verifies the original disc, apploader and DOL hashes. The
+discovery build compiles selected boot code from the verified IPL, interprets
+the other guest code and records native dispatch misses. The full build also
+compiles the retail apploader and DOL. Supply a compatible GameCube native GX
+service with `--gx-library`. The reference build uses the software renderer
+and DSP LLE.
+
+```powershell
+python tools/echoes.py build --work-root $work --bios F:/Projects/gcnrecomp/bios
+```
 The runner keeps each session's memory card and SRAM in a new private directory.
 Use the engine's loopback probe for screenshots, input and shutdown. The runtime
 records interpreter fallback and code-page misses during discovery.
@@ -37,9 +42,16 @@ original RELs and their hashes. [Disc configuration](https://github.com/Phononen
 | `0x8000328C` | DOL entry, `__start` |
 | `0x801EFB00` | Game `main` |
 | `0x8037748C` | `PADRead`, GameCube SDK controller polling |
+| `0x80226CE0` | `CFrontEndGameMode` constructor |
 | `0x80143884` | `StartGameFromFrontEnd` |
 | `0x8001E070` | `CMFGame::ActivateMultiplayerGui` |
 | `0x802226F0` | `CMultiplayerGui::Draw` |
 
 Multiplayer qualification requires a rendered local match and independent
 input from both players. The checkpoints help locate each stage of bring-up.
+For controlled input through the debug interface, controller ports are numbered
+0 through 3. Connect a neutral second controller with this command.
+
+```powershell
+python gcnllr/tools/gcnllr.py probe set_controller --port 38977 --field port=1 --field connected=1
+```
