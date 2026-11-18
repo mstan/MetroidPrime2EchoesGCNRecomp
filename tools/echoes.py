@@ -344,14 +344,64 @@ def lock_profile(profile: Path):
         yield
 
 
+def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: Path,
+                    session: str, port: int, *, background: bool, diagnostics: bool) -> int:
+    from common import environment, write_json
+    from native_title import closure
+
+    inputs = closure(Path(receipt["native_host"]), Path(receipt["native_module"]), bios, disc)
+    if inputs["disc"]["sha256"] != PROFILE["disc_sha256"]:
+        raise ValueError("Disc differs from the verified original")
+    stamp = json.loads((work / "reference/ipl.json").read_text(encoding="utf-8"))
+    for name, identity in inputs["bios"].items():
+        if identity["sha256"] != stamp["identity"]["firmware"][name]:
+            raise ValueError(f"Firmware differs from the compiled input: {name}")
+
+    out = profile / "sessions" / session
+    out.mkdir(parents=True, exist_ok=False)
+    display = out / "display-cache"
+    display.mkdir()
+    card = profile / "MemoryCardA.raw"
+    if not card.exists():
+        with card.open("xb") as new_card:
+            new_card.write(b"\xff" * 0x1000000)
+    command = [inputs["executable"]["path"], str(bios / "ipl.bin"), "--play",
+               "--module", inputs["module"]["path"], "--disc", str(disc),
+               "--graphics", str(profile), str(display), "--card-a", str(card),
+               "--sram", str(profile / "SRAM.raw")]
+    if port:
+        command.extend(("--debug-port", str(port)))
+    if background:
+        command.extend(("--hidden", "--mute"))
+    env = environment(out, playback=not background)
+    env.update(GCN_WINDOW_TITLE=PROFILE["name"], GCNLLR_NATIVE_CAPTURE="1" if diagnostics else "0",
+               SDL_WINDOW_ACTIVATE_WHEN_SHOWN="0" if background else "1")
+    controllers = profile / "controllers.cfg"
+    if controllers.is_file() and receipt.get("controller_profiles"):
+        env["GCNLLR_CONTROLLER_PROFILE"] = str(controllers)
+    if diagnostics:
+        env["GCNLLR_FRAME_TIMES"] = str(out / "frame-times.csv")
+    write_json(out / "session.json", {"build": inputs, "command": command,
+                                     "debug_port": port, "accepted": False})
+    with (out / "run.log").open("xb") as log:
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        return subprocess.run(command, cwd=out, env=env, stdout=log,
+                              stderr=subprocess.STDOUT, creationflags=flags).returncode
+
+
 def play(work: Path, bios: Path, disc: Path, profile: Path, port: int, *,
          background: bool, diagnostics: bool) -> int:
     profile.mkdir(parents=True, exist_ok=True)
     session = f"play-{uuid4().hex}"
     try:
         with lock_profile(profile):
-            code = run(work, bios, disc, session, port, 0, profile=profile,
-                       background=background, diagnostics=diagnostics)
+            receipt = json.loads((work / "echoes-build.json").read_text(encoding="utf-8"))
+            if receipt.get("runtime") == "recompcore":
+                code = play_recompcore(work, receipt, bios, disc, profile, session, port,
+                                       background=background, diagnostics=diagnostics)
+            else:
+                code = run(work, bios, disc, session, port, 0, profile=profile,
+                           background=background, diagnostics=diagnostics)
             if code:
                 raise RuntimeError(f"Runtime exited with code {code}. See sessions/{session}/run.log.")
         return 0
