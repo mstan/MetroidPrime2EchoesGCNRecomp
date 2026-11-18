@@ -7,6 +7,13 @@ if(NOT EXISTS "${ECHOES_WORK_ROOT}/echoes-build.json")
 endif()
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 find_package(SDL3 CONFIG REQUIRED)
+file(READ "${ECHOES_WORK_ROOT}/echoes-build.json" runner)
+string(JSON ECHOES_CONTROLLER_PROFILES ERROR_VARIABLE input_error GET "${runner}" controller_profiles)
+if(input_error OR NOT ECHOES_CONTROLLER_PROFILES)
+    set(ECHOES_CONTROLLER_PROFILES 0)
+else()
+    set(ECHOES_CONTROLLER_PROFILES 1)
+endif()
 
 set(ui "${CMAKE_CURRENT_SOURCE_DIR}/third_party/recomp-ui")
 set(RECOMP_UI_ROOT "${ui}" CACHE PATH "Pinned recomp-ui source" FORCE)
@@ -35,6 +42,9 @@ configure_file(launcher/build_config.h.in build_config.h @ONLY)
 add_executable(echoes_launcher launcher/main.cpp)
 set_target_properties(echoes_launcher PROPERTIES OUTPUT_NAME "Metroid Prime 2 Echoes")
 target_include_directories(echoes_launcher PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_include_directories(echoes_launcher PRIVATE
+    gcnllr/third_party/lle/runtime/native/gx
+    gcnllr/third_party/lle/runtime/include)
 target_link_libraries(echoes_launcher PRIVATE SDL3::SDL3)
 if(WIN32 AND CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
     # CMake embeds the manifest itself for the clang++ driver on Windows.

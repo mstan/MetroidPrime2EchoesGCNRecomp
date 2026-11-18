@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -19,7 +20,49 @@ DISCOVERY_IPL_SHA256 = "d32721f136943f8d8a5e6e38de6e9cc216492d4e21dee111176b8f13
 sys.path.insert(0, str(ROOT / "gcnllr/tools"))
 
 
-def prepare(disc: Path, work: Path) -> Path:
+def retail_rels(image, header: bytes) -> dict[str, bytes]:
+    from rel_format import executable_sections
+
+    fst_start, fst_size = struct.unpack_from(">II", header, 0x424)
+    if not (0 < fst_size <= 1 << 20 and 0x440 <= fst_start <= PROFILE["disc_size"] - fst_size):
+        raise ValueError("Invalid GameCube file table")
+    image.seek(fst_start)
+    table = image.read(fst_size)
+    if len(table) != fst_size or len(table) < 12:
+        raise ValueError("Incomplete GameCube file table")
+    count = struct.unpack_from(">I", table, 8)[0]
+    if not 1 <= count <= len(table) // 12:
+        raise ValueError("Invalid GameCube file count")
+    names = table[12 * count:]
+    modules = {}
+    ids = set()
+    for index in range(1, count):
+        flags, offset, size = struct.unpack_from(">III", table, 12 * index)
+        name_start = flags & 0xffffff
+        name_end = names.find(b"\0", name_start)
+        if name_end < 0:
+            raise ValueError("Invalid GameCube filename")
+        name = names[name_start:name_end].decode("ascii")
+        if flags >> 24 or not name.endswith(".rel"):
+            continue
+        if (not re.fullmatch(r"[A-Za-z0-9_]+\.rel", name) or name in modules or
+                not 0 < size <= 1 << 20 or not 0x440 <= offset <= PROFILE["disc_size"] - size):
+            raise ValueError(f"Invalid REL file table entry: {name}")
+        image.seek(offset)
+        payload = image.read(size)
+        if len(payload) != size:
+            raise ValueError(f"Incomplete retail REL: {name}")
+        module_id, sections = executable_sections(payload)
+        if not sections or module_id in ids:
+            raise ValueError(f"Invalid executable REL catalog entry: {name}")
+        ids.add(module_id)
+        modules[name] = payload
+    if ids != set(range(1, PROFILE["rel_count"] + 1)):
+        raise ValueError("Expected the complete G2ME01 REL module inventory")
+    return modules
+
+
+def prepare(disc: Path, work: Path, *, include_rels: bool = False) -> Path:
     with disc.open("rb") as image:
         header = image.read(0x440)
         if (len(header) != 0x440 or header[:6].decode("ascii", errors="replace") != PROFILE["disc_id"]
@@ -59,8 +102,13 @@ def prepare(disc: Path, work: Path) -> Path:
             disc_hash.update(block)
         if disc_hash.hexdigest() != PROFILE["disc_sha256"]:
             raise ValueError("Disc differs from the verified original")
+        modules = retail_rels(image, header) if include_rels else {}
     work.mkdir(parents=True, exist_ok=True)
     inputs = {work / "main.dol": payload, work / "apploader.img": apploader}
+    rel_root = work / "retail-rels"
+    if include_rels:
+        rel_root.mkdir(exist_ok=True)
+        inputs.update({rel_root / name: data for name, data in modules.items()})
     for path, content in inputs.items():
         if path.exists() and path.read_bytes() != content:
             raise FileExistsError(f"Choose a fresh work root. Existing input differs: {path}")
@@ -68,6 +116,12 @@ def prepare(disc: Path, work: Path) -> Path:
         if not path.exists():
             with path.open("xb") as output:
                 output.write(content)
+    if include_rels:
+        from common import write_json
+        write_json(rel_root / "identity.json", {
+            "disc_sha256": PROFILE["disc_sha256"],
+            "modules": {name: hashlib.sha256(data).hexdigest() for name, data in modules.items()},
+        })
     return work / "main.dol"
 
 
@@ -101,7 +155,9 @@ def discovery_firmware(machine, stamp: dict) -> Path:
     return generated
 
 
-def build(work: Path, bios: Path, library: Path, jobs: int, discovery: bool) -> None:
+def build(work: Path, bios: Path, library: Path, jobs: int, discovery: bool, *,
+          strict: bool = False, dsp_captures: Path | None = None,
+          title_vectors: Path | None = None, controller_profiles: bool = False) -> None:
     from common import digest, write_json
     from prepare_apploader import prepare as prepare_apploader
     from reference_build import ReferenceBuild
@@ -115,7 +171,12 @@ def build(work: Path, bios: Path, library: Path, jobs: int, discovery: bool) -> 
         raise ValueError("The small discovery build requires the verified IPL revision")
     if not library.is_file():
         raise FileNotFoundError(library)
-    machine = ReferenceBuild(work, jobs, vulkan=False, coverage=True, native_gx=library)
+    dsp_catalog = None
+    if dsp_captures:
+        from prepare_dsp import prepare as prepare_dsp
+        dsp_catalog = prepare_dsp(work, bios, jobs=jobs, captures=dsp_captures)
+    machine = ReferenceBuild(work, jobs, vulkan=False, coverage=not strict, native_gx=library,
+                             dsp="aot" if dsp_catalog else "lle", dsp_aot_dir=dsp_catalog)
     display_cache = machine.base / "display-cache"
     display_cache.mkdir(parents=True, exist_ok=True)
     machine.env.update(GCNLLR_BACKGROUND="1", GCN_AUDIO_MUTE="1",
@@ -146,6 +207,26 @@ def build(work: Path, bios: Path, library: Path, jobs: int, discovery: bool) -> 
             if not (generated / "generated.h").is_file():
                 raise RuntimeError("The compiler produced no Echoes DOL module")
             write_json(generation_stamp, identity)
+        rel_root = work / "retail-rels"
+        if (rel_root / "identity.json").is_file():
+            from prepare_rels import prepare_modules
+            rels = json.loads((rel_root / "identity.json").read_text())
+            if (rels["disc_sha256"] != PROFILE["disc_sha256"] or
+                    len(rels["modules"]) != PROFILE["rel_count"]):
+                raise ValueError("Invalid Echoes REL input receipt")
+            modules = {}
+            for name, checksum in rels["modules"].items():
+                if not re.fullmatch(r"[A-Za-z0-9_]+\.rel", name):
+                    raise ValueError("Invalid Echoes REL input name")
+                data = (rel_root / name).read_bytes()
+                if hashlib.sha256(data).hexdigest() != checksum:
+                    raise ValueError(f"Prepared REL changed: {name}")
+                modules[name] = data
+            prepare_modules(work, compiler, modules, jobs)
+        if title_vectors:
+            from prepare_vectors import prepare as prepare_vectors
+            lowmem = Path(stamp["generated"]).parents[1] / "lowmem.bin"
+            prepare_vectors(work, compiler, lowmem, jobs, title_vectors)
         machine.configure(Path(stamp["generated"]), generated, dol)
     machine.compile("gcn_boot")
     write_json(work / "echoes-build.json", {
@@ -160,7 +241,9 @@ def build(work: Path, bios: Path, library: Path, jobs: int, discovery: bool) -> 
         "generated": str(generated),
         "native_title": not discovery,
         "boot_route": "real-ipl-di-apploader-title",
-        "execution": "native-first-fallback",
+        "execution": "strict-native" if strict else "native-first-fallback",
+        "dsp_execution": "aot" if dsp_catalog else "lle",
+        "controller_profiles": controller_profiles,
     })
 
 
@@ -205,6 +288,10 @@ def run(work: Path, bios: Path, disc: Path, session: str, port: int, blocks: int
         env["GCN_RTC_FIXED"] = "803433600"
     else:
         env.pop("GCN_RTC_FIXED", None)
+        if profile and receipt.get("controller_profiles"):
+            controller_file = storage / "controllers.cfg"
+            if controller_file.is_file():
+                env["GCNLLR_CONTROLLER_PROFILE"] = str(controller_file)
     journal = out / "native-misses.jsonl"
     if diagnostics:
         (out / "pages").mkdir()
@@ -270,6 +357,7 @@ def main() -> None:
     prep = subparsers.add_parser("prepare")
     prep.add_argument("--disc", type=Path, required=True)
     prep.add_argument("--work-root", type=Path, required=True)
+    prep.add_argument("--rels", action="store_true", help="Extract verified relocatable modules.")
     producer = subparsers.add_parser("build")
     producer.add_argument("--work-root", type=Path, required=True)
     producer.add_argument("--bios", type=Path, required=True)
@@ -277,6 +365,11 @@ def main() -> None:
     producer.add_argument("--jobs", type=int, default=2)
     producer.add_argument("--discovery", action="store_true",
                           help="Compile the verified IPL boot pages and interpret the game during bring-up.")
+    producer.add_argument("--strict", action="store_true", help="Build a native-only CPU runner.")
+    producer.add_argument("--dsp-captures", type=Path, help="Compile captured retail DSP uploads.")
+    producer.add_argument("--title-vectors", type=Path, help="Compile the live title's exception vectors.")
+    producer.add_argument("--controller-profiles", action="store_true",
+                          help="Enable controller settings with a matching four-port native GX library.")
     runner = subparsers.add_parser("run")
     runner.add_argument("--work-root", type=Path, required=True)
     runner.add_argument("--bios", type=Path, required=True)
@@ -295,12 +388,15 @@ def main() -> None:
     args = parser.parse_args()
     work = args.work_root.resolve()
     if args.command == "prepare":
-        print(prepare(args.disc.resolve(), work))
+        print(prepare(args.disc.resolve(), work, include_rels=args.rels))
     elif args.command == "build":
         if args.jobs < 1:
             parser.error("--jobs must be positive")
+        if args.discovery and (args.strict or args.title_vectors):
+            parser.error("Strict CPU and title vectors require a full title build")
         build(work, args.bios.resolve(), args.gx_library.resolve(), args.jobs,
-              args.discovery)
+              args.discovery, strict=args.strict, dsp_captures=args.dsp_captures,
+              title_vectors=args.title_vectors, controller_profiles=args.controller_profiles)
     elif args.command == "run":
         if not 1024 <= args.port <= 65535 or not 0 <= args.blocks <= 0xffffffff:
             parser.error("Invalid debug port or guest block budget")

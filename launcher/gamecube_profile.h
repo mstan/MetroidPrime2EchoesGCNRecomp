@@ -3,7 +3,7 @@
 
 static const char* const kGameCubeDashboard[] = {"game", NULL};
 static const char* const kGameCubeSettings[] = {"system", NULL};
-static const char* const kGameCubeController[] = {NULL};
+static const char* const kGameCubeController[] = {"controller_config", NULL};
 static const char* const kGameCubeImages[] = {"*.iso", "*.gcm"};
 
 static const SystemProfile kSystemProfileGameCube = {

@@ -12,3 +12,4 @@ inline constexpr char dsp_coef_sha256[] = "@ECHOES_DSP_COEF_SHA256@";
 inline constexpr char python_path[] = R"(@ECHOES_PYTHON@)";
 inline constexpr char runner_script[] = R"(@CMAKE_CURRENT_SOURCE_DIR@/tools/echoes.py)";
 inline constexpr char work_root[] = R"(@ECHOES_WORK_ROOT@)";
+inline constexpr bool controller_profiles = @ECHOES_CONTROLLER_PROFILES@;

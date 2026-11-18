@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "build_config.h"
+#include "gamecube_input.hpp"
 #include "recomp_launcher.h"
 #include "sha256.h"
 #include <SDL3/SDL.h>
@@ -274,6 +275,9 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     char chosen[4096]{};
     // Shared UI fallbacks also use the process directory for preference files.
     fs::current_path(fs::u8path(profile.directory));
+    if (controller_profiles && !fs::exists("controllers.cfg") &&
+        !gcnllr::gamecube_input::save("controllers.cfg", gcnllr::gamecube_input::defaults()))
+        throw std::runtime_error("The default controller settings could not be saved.");
     recomp_launcher_set_window_hidden(background);
     const int result = recomp_launcher_run_window(title_name, &settings, &game, assets.c_str(),
                                                  initial_image.c_str(), chosen, sizeof(chosen));

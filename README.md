@@ -1,8 +1,8 @@
 # Metroid Prime 2: Echoes Recomp
 
-GameCube development project for the original USA revision 0 disc. The first
-gameplay target is a local split-screen match with two independently controlled
-players. The gcnllr submodule supplies the compiler and GameCube runtime.
+GameCube development project for the original USA revision 0 disc. The
+gameplay target is four-player local split-screen. The gcnllr submodule supplies
+the compiler and GameCube runtime.
 
 Initialize the engine and its shared cores with
 `git submodule update --init --recursive`. Use your original disc and GameCube
@@ -22,6 +22,10 @@ Open **Metroid Prime 2 Echoes.exe** from the launcher build directory. Choose th
 original USA revision 0 disc image and the verified GameCube `ipl.bin`. Keep
 `dsp_rom.bin` and `dsp_coef.bin` beside the IPL. The launcher remembers the paths
 and keeps the GameCube memory card and SRAM in the title's player profile.
+The **Controllers** page on builds with controller profiles assigns a keyboard
+or gamepad to each port. Choose a port to change its bindings or restore its
+defaults. Port 1 starts on keyboard. The launcher saves assignments and bindings
+in `controllers.cfg` in the same profile.
 **Gameplay Diagnostics** on the Mods page is enabled by default. It saves a
 per-session CPU fallback manifest and can be turned off independently.
 
@@ -31,7 +35,7 @@ per-session CPU fallback manifest and can be turned off independently.
 $disc = '\\SERVER\GAMES\gcn\Metroid Prime 2 - Echoes (USA).iso'
 $work = 'G:/Temp/Codex/MetroidPrime2Echoes/discovery-native-gx'
 $gx = 'G:/Temp/Codex/MetroidPrime2Echoes/gx-build/gcnllr-services/gcnllr-native-gx.dll'
-python tools/echoes.py prepare --disc $disc --work-root $work
+python tools/echoes.py prepare --disc $disc --work-root $work --rels
 python tools/echoes.py build --discovery --work-root $work --bios F:/Projects/gcnrecomp/bios --gx-library $gx
 python tools/echoes.py run --disc $disc --work-root $work --bios F:/Projects/gcnrecomp/bios --session first-boot
 ```
@@ -39,12 +43,18 @@ python tools/echoes.py run --disc $disc --work-root $work --bios F:/Projects/gcn
 The producer verifies the original disc, apploader and DOL hashes. The
 discovery build compiles selected boot code from the verified IPL, interprets
 the other guest code and records native dispatch misses. The full build also
-compiles the retail apploader and DOL. Both builds use the GameCube native GX
-service and DSP LLE.
+compiles the retail apploader, DOL, and any prepared retail RELs. Both builds
+use the GameCube native GX service and default to DSP LLE. Add
+`--controller-profiles` with a GX build that supports four-port GameCube input.
 
 ```powershell
 python tools/echoes.py build --work-root $work --bios F:/Projects/gcnrecomp/bios --gx-library $gx
 ```
+
+To qualify a native route, add `--strict`. Supply `--title-vectors` with an
+original-game 4 KiB low-memory vector capture and `--dsp-captures` with the
+DSP IRAM images collected during discovery. The strict build disables CPU
+fallback and selects the DSP AOT catalog when captures are supplied.
 The runner keeps each session's memory card and SRAM in a new private directory.
 Use the engine's loopback probe for screenshots, input and shutdown. The runtime
 records interpreter fallback and code-page misses during discovery.
@@ -68,6 +78,7 @@ original RELs and their hashes. [Disc configuration](https://github.com/Phononen
 | `0x8000328C` | DOL entry, `__start` |
 | `0x801EFB00` | Game `main` |
 | `0x8037748C` | `PADRead`, GameCube SDK controller polling |
+| `0x80013530` | `CPlayer::ProcessInput`, including the `CFinalInput` port index |
 | `0x80226CE0` | `CFrontEndGameMode` constructor |
 | `0x80143884` | `StartGameFromFrontEnd` |
 | `0x8001E070` | `CMFGame::ActivateMultiplayerGui` |
@@ -91,7 +102,7 @@ word of that table and subtract `0x03F4` for module 59 or `0x6FF0` for module
 [Module 59 symbol map](https://github.com/Phononenom/echoes/blob/d385ffc3b75768fb09d787281bd14677e544e4a5/config/G2ME01/rels/ScriptFrontEndDataNetwork/symbols.txt) · [Module 60 symbol map](https://github.com/Phononenom/echoes/blob/d385ffc3b75768fb09d787281bd14677e544e4a5/config/G2ME01/rels/ScriptGui/symbols.txt)
 
 Multiplayer qualification requires a rendered local match and independent
-input from both players. The checkpoints help locate each stage of bring-up.
+input from all four players. The checkpoints help locate each stage of bring-up.
 For controlled input through the debug interface, controller ports are numbered
 0 through 3. Connect a neutral second controller with this command.
 

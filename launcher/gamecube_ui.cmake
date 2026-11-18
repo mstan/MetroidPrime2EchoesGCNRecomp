@@ -9,7 +9,7 @@ file(COPY "${ui}/src/" DESTINATION "${RUI_SRC}"
 list(APPEND _RUI_ACCEPTED_CONSOLE_IDS gamecube)
 
 set(gamecube "${CMAKE_CURRENT_SOURCE_DIR}/launcher")
-foreach(header IN ITEMS gamecube_profile.h gamecube_theme.h gamecube_background.hpp)
+foreach(header IN ITEMS gamecube_profile.h gamecube_theme.h gamecube_background.hpp gamecube_controller_menu.inc)
     configure_file("${gamecube}/${header}" "${RUI_SRC}/consoles/gamecube/${header}" COPYONLY)
 endforeach()
 
@@ -46,7 +46,7 @@ file(GENERATE OUTPUT "${RUI_SRC}/common/launcher_theme.h" CONTENT "${source}")
 
 gamecube_read(common/backends/imgui/launcher_imgui.cpp)
 gamecube_extend("#include \"consoles/ps2/ps2_background.hpp\""
-               "#include \"consoles/gamecube/gamecube_background.hpp\"")
+               "#include \"build_config.h\"\n#include \"gamecube_input.hpp\"\n#include \"consoles/gamecube/gamecube_background.hpp\"")
 gamecube_extend("    if (th.background_style == 1) {"
                "    if (th.background_style == 2) {\n        draw_gamecube_background(bg, origin, size, ImGui::GetTime());\n        return;\n    }")
 gamecube_extend("void draw_verdict_block(LauncherModel* m, const LauncherTheme& th, float availw) {"
@@ -59,4 +59,12 @@ string(REPLACE "    if (!is_ps2_host(m)) {\n    if (ImGui::Button(install_label)
     "    if (mods->install_archive && !is_ps2_host(m)) {\n    if (ImGui::Button(install_label)) {" source "${source}")
 string(REPLACE "m->view == LNG_VIEW_DASHBOARD && !is_ps2_host(m)) {"
     "m->view == LNG_VIEW_DASHBOARD && !is_ps2_host(m) && !is_gamecube_host(m)) {" source "${source}")
+gamecube_extend("void panel_controller_config_draw(LauncherModel* m, const LauncherTheme* th) {"
+    "#include \"consoles/gamecube/gamecube_controller_menu.inc\"")
+string(REPLACE "    draw_controller_config_view(m, *th);"
+    "    if (is_gamecube_host(m)) draw_gamecube_controller_menu(*th);\n    else draw_controller_config_view(m, *th);" source "${source}")
+string(REPLACE "const int count = 1 + (m->mods ? 1 : 0) +"
+    "const bool gamecube_controls = controller_profiles && is_gamecube_host(m);\n            const int count = 1 + gamecube_controls + (m->mods ? 1 : 0) +" source "${source}")
+string(REPLACE "                launcher_model_set_view(m, LNG_VIEW_SETTINGS);\n            if (m->mods) {"
+    "                launcher_model_set_view(m, LNG_VIEW_SETTINGS);\n            if (gamecube_controls) {\n                ImGui::SameLine(0, gap);\n                if (ImGui::Button(\"Controllers\", ImVec2(w, px(34))))\n                    launcher_model_set_view(m, LNG_VIEW_CONTROLLER);\n            }\n            if (m->mods) {" source "${source}")
 file(GENERATE OUTPUT "${RUI_SRC}/common/backends/imgui/launcher_imgui.cpp" CONTENT "${source}")
