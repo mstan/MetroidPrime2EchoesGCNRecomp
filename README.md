@@ -55,6 +55,8 @@ To qualify a native route, add `--strict`. Supply `--title-vectors` with an
 original-game 4 KiB low-memory vector capture and `--dsp-captures` with the
 DSP IRAM images collected during discovery. The strict build disables CPU
 fallback and selects the DSP AOT catalog when captures are supplied.
+Use `--direct-title --stopwatch-wait` to build the measured CPU candidate.
+The build receipt records both options and points to its separate runner.
 The runner keeps each session's memory card and SRAM in a new private directory.
 Use the engine's loopback probe for screenshots, input and shutdown. The runtime
 records interpreter fallback and code-page misses during discovery.

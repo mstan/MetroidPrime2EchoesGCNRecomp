@@ -157,7 +157,8 @@ def discovery_firmware(machine, stamp: dict) -> Path:
 
 def build(work: Path, bios: Path, library: Path, jobs: int, discovery: bool, *,
           strict: bool = False, dsp_captures: Path | None = None,
-          title_vectors: Path | None = None, controller_profiles: bool = False) -> None:
+          title_vectors: Path | None = None, controller_profiles: bool = False,
+          stopwatch_wait: bool = False, direct_title: bool = False) -> None:
     from common import digest, write_json
     from prepare_apploader import prepare as prepare_apploader
     from reference_build import ReferenceBuild
@@ -175,8 +176,10 @@ def build(work: Path, bios: Path, library: Path, jobs: int, discovery: bool, *,
     if dsp_captures:
         from prepare_dsp import prepare as prepare_dsp
         dsp_catalog = prepare_dsp(work, bios, jobs=jobs, captures=dsp_captures)
+    hook = ROOT / "runtime/stopwatch_wait.inc" if stopwatch_wait else None
     machine = ReferenceBuild(work, jobs, vulkan=False, coverage=not strict, native_gx=library,
-                             dsp="aot" if dsp_catalog else "lle", dsp_aot_dir=dsp_catalog)
+                             dsp="aot" if dsp_catalog else "lle", dsp_aot_dir=dsp_catalog,
+                             title_hook=hook, direct_title=direct_title)
     display_cache = machine.base / "display-cache"
     display_cache.mkdir(parents=True, exist_ok=True)
     machine.env.update(GCNLLR_BACKGROUND="1", GCN_AUDIO_MUTE="1",
@@ -247,6 +250,8 @@ def build(work: Path, bios: Path, library: Path, jobs: int, discovery: bool, *,
         "execution": "strict-native" if strict else "native-first-fallback",
         "dsp_execution": "aot" if dsp_catalog else "lle",
         "controller_profiles": controller_profiles,
+        "stopwatch_wait": stopwatch_wait,
+        "direct_title_dispatch": direct_title,
     })
 
 
@@ -374,6 +379,10 @@ def main() -> None:
     producer.add_argument("--title-vectors", type=Path, help="Compile the live title's exception vectors.")
     producer.add_argument("--controller-profiles", action="store_true",
                           help="Enable controller settings with a matching four-port native GX library.")
+    producer.add_argument("--stopwatch-wait", action="store_true",
+                          help="Build the candidate Echoes native stopwatch wait.")
+    producer.add_argument("--direct-title", action="store_true",
+                          help="Build the candidate verified direct DOL dispatch.")
     runner = subparsers.add_parser("run")
     runner.add_argument("--work-root", type=Path, required=True)
     runner.add_argument("--bios", type=Path, required=True)
@@ -398,11 +407,12 @@ def main() -> None:
     elif args.command == "build":
         if args.jobs < 1:
             parser.error("--jobs must be positive")
-        if args.discovery and (args.strict or args.title_vectors):
-            parser.error("Strict CPU and title vectors require a full title build")
+        if args.discovery and (args.strict or args.title_vectors or args.stopwatch_wait or args.direct_title):
+            parser.error("Strict CPU, title vectors and title execution candidates require a full title build")
         build(work, args.bios.resolve(), args.gx_library.resolve(), args.jobs,
               args.discovery, strict=args.strict, dsp_captures=args.dsp_captures,
-              title_vectors=args.title_vectors, controller_profiles=args.controller_profiles)
+              title_vectors=args.title_vectors, controller_profiles=args.controller_profiles,
+              stopwatch_wait=args.stopwatch_wait, direct_title=args.direct_title)
     elif args.command == "run":
         if not 1024 <= args.port <= 65535 or not 0 <= args.blocks <= 0xffffffff:
             parser.error("Invalid debug port or guest block budget")
