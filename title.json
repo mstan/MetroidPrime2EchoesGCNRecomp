@@ -13,6 +13,7 @@
   ],
   "dol_sha256": "7621e7571e0ee4e098a40bc8a0a3647811bd944e43025229426c7deae1760684",
   "dol_sha1": "6ef9b491d0cc08bc81a124fdedb8bfaec34d0010",
+  "display_pixel_aspect_address": "0x80418AF8",
   "annotation_repository": "https://github.com/Phononenom/echoes",
   "annotation_commit": "d385ffc3b75768fb09d787281bd14677e544e4a5",
   "annotation_config": "config/G2ME01/config.yml"

@@ -18,7 +18,7 @@ endif()
 set(ui "${CMAKE_CURRENT_SOURCE_DIR}/third_party/recomp-ui")
 set(RECOMP_UI_ROOT "${ui}" CACHE PATH "Pinned recomp-ui source" FORCE)
 set(RECOMP_UI_SDL3 ON CACHE BOOL "SDL3 launcher" FORCE)
-set(RECOMP_UI_ENABLE_MODS ON CACHE BOOL "Echoes gameplay diagnostics" FORCE)
+set(RECOMP_UI_ENABLE_MODS ON CACHE BOOL "Echoes Mods page" FORCE)
 include("${ui}/recomp_ui.cmake")
 include(launcher/gamecube_ui.cmake)
 

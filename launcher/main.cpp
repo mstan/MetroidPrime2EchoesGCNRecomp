@@ -23,6 +23,7 @@
 namespace {
 namespace fs = std::filesystem;
 constexpr char diagnostics_id[] = "echoes.gameplay-diagnostics";
+constexpr char widescreen_id[] = "echoes.widescreen";
 
 template <size_t Size>
 void copy(char (&target)[Size], std::string_view text) {
@@ -34,6 +35,7 @@ struct Profile {
     std::string disc;
     std::string bios;
     bool diagnostics = true;
+    bool fit_to_screen = true;
 
     fs::path settings() const { return fs::u8path(directory) / "launcher.cfg"; }
 
@@ -47,6 +49,9 @@ struct Profile {
             disc = image_path;
             bios = bios_path;
             diagnostics = record;
+            bool fit;
+            if (file >> fit)
+                fit_to_screen = fit;
         }
     }
 
@@ -55,7 +60,8 @@ struct Profile {
         fs::path pending = current;
         pending += "." + std::to_string(SDL_GetPerformanceCounter()) + ".tmp";
         std::ofstream file(pending);
-        file << std::quoted(disc) << '\n' << std::quoted(bios) << '\n' << diagnostics << '\n';
+        file << std::quoted(disc) << '\n' << std::quoted(bios) << '\n'
+             << diagnostics << '\n' << fit_to_screen << '\n';
         file.close();
         if (file && SDL_RenamePath(pending.u8string().c_str(), current.u8string().c_str()))
             return true;
@@ -128,49 +134,69 @@ int persist_setup(void* context, const char* disc, const char* bios) {
     return 0;
 }
 
-constexpr char diagnostics_name[] = "Gameplay Diagnostics";
-constexpr char diagnostics_description[] = "Record CPU fallback and guest code-page misses in each game session.";
+struct Mod {
+    const char* id;
+    const char* name;
+    const char* description;
+    bool Profile::*enabled;
+};
 
-int mod_count(void*) { return 1; }
+constexpr Mod mods_catalog[]{
+    {widescreen_id, "Fit to screen",
+     "Fill the game window and adjust each local player's camera as the window resizes.",
+     &Profile::fit_to_screen},
+    {diagnostics_id, "Gameplay Diagnostics",
+     "Record CPU fallback and guest code-page misses in each game session.",
+     &Profile::diagnostics},
+};
+
+int mod_count(void*) { return static_cast<int>(std::size(mods_catalog)); }
 
 int mod_package(void* context, int index, RecompLauncherCModPackage* out) {
-    if (index != 0)
+    if (index < 0 || index >= mod_count(context))
         return 0;
-    copy(out->id, diagnostics_id);
+    const auto& mod = mods_catalog[index];
+    copy(out->id, mod.id);
     copy(out->version, "1");
-    copy(out->name, diagnostics_name);
-    copy(out->description, diagnostics_description);
-    out->enabled = static_cast<Profile*>(context)->diagnostics;
+    copy(out->name, mod.name);
+    copy(out->description, mod.description);
+    out->enabled = static_cast<Profile*>(context)->*mod.enabled;
     return 1;
 }
 
 int mod_feature(void* context, int index, RecompLauncherCModFeature* out) {
-    if (index != 0)
+    if (index < 0 || index >= mod_count(context))
         return 0;
-    copy(out->id, diagnostics_id);
-    copy(out->package_id, diagnostics_id);
+    const auto& mod = mods_catalog[index];
+    copy(out->id, mod.id);
+    copy(out->package_id, mod.id);
     copy(out->package_version, "1");
-    copy(out->package_name, diagnostics_name);
-    copy(out->name, diagnostics_name);
-    copy(out->description, diagnostics_description);
-    out->enabled = static_cast<Profile*>(context)->diagnostics;
+    copy(out->package_name, mod.name);
+    copy(out->name, mod.name);
+    copy(out->description, mod.description);
+    out->enabled = static_cast<Profile*>(context)->*mod.enabled;
     return 1;
 }
 
-int set_diagnostics(void* context, const char* package, int enabled) {
-    if (!package || std::strcmp(package, diagnostics_id))
+int set_mod(void* context, const char* package, int enabled) {
+    if (!package)
         return 0;
     auto& profile = *static_cast<Profile*>(context);
-    Profile proposed = profile;
-    proposed.diagnostics = enabled != 0;
-    if (!proposed.save())
-        return 0;
-    profile = std::move(proposed);
-    return 1;
+    for (const auto& mod : mods_catalog) {
+        if (std::strcmp(package, mod.id))
+            continue;
+        Profile proposed = profile;
+        proposed.*mod.enabled = enabled != 0;
+        if (!proposed.save())
+            return 0;
+        profile = std::move(proposed);
+        return 1;
+    }
+    return 0;
 }
 
 int set_feature(void* context, const char* package, const char* feature, int enabled) {
-    return feature && !std::strcmp(feature, diagnostics_id) && set_diagnostics(context, package, enabled);
+    return feature && package && !std::strcmp(feature, package) && set_mod(context, package, enabled);
 }
 
 int launch_game(const Profile& profile, bool background, const std::string& debug_port) {
@@ -180,6 +206,8 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
         "--port", debug_port.c_str()};
     if (!profile.diagnostics)
         arguments.push_back("--no-diagnostics");
+    if (!profile.fit_to_screen)
+        arguments.push_back("--no-fit-to-screen");
     if (background)
         arguments.push_back("--background");
     arguments.push_back(nullptr);
@@ -232,7 +260,7 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     mods.ctx = &profile;
     mods.package_count = mod_count;
     mods.package_get = mod_package;
-    mods.set_enabled = set_diagnostics;
+    mods.set_enabled = set_mod;
     mods.feature_count = mod_count;
     mods.feature_get = mod_feature;
     mods.feature_enable = set_feature;
