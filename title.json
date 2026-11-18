@@ -1,0 +1,13 @@
+{
+  "name": "Metroid Prime 2: Echoes",
+  "disc_id": "G2ME01",
+  "disc_number": 0,
+  "revision": 0,
+  "disc_size": 1459978240,
+  "disc_sha256": "4ec7e7b3ed253e5de52e5112dc73a6709d8dd5ec3a9e3e30e460d80a9053f6c3",
+  "dol_sha256": "7621e7571e0ee4e098a40bc8a0a3647811bd944e43025229426c7deae1760684",
+  "dol_sha1": "6ef9b491d0cc08bc81a124fdedb8bfaec34d0010",
+  "annotation_repository": "https://github.com/Phononenom/echoes",
+  "annotation_commit": "d385ffc3b75768fb09d787281bd14677e544e4a5",
+  "annotation_config": "config/G2ME01/config.yml"
+}

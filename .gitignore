@@ -1,0 +1,12 @@
+/private/
+/build/
+/work/
+__pycache__/
+*.iso
+*.gcm
+*.dol
+*.rel
+*.raw
+*.sav
+*.gpr
+*.rep/
