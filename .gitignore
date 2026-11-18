@@ -5,6 +5,7 @@ __pycache__/
 *.iso
 *.gcm
 *.dol
+/apploader.img
 *.rel
 *.raw
 *.sav

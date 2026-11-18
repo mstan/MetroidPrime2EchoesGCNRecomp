@@ -40,46 +40,70 @@ def prepare(disc: Path, work: Path) -> Path:
         payload = image.read(length)
         if hashlib.sha256(payload).hexdigest() != PROFILE["dol_sha256"]:
             raise ValueError("DOL differs from the verified revision")
+        image.seek(0x2440)
+        app_header = image.read(0x20)
+        entry, code_size, trailer_size = struct.unpack_from(">3I", app_header, 0x10)
+        if not (0 < code_size <= code_size + trailer_size <= 0x200000
+                and 0x81200000 <= entry < 0x81200000 + code_size):
+            raise ValueError("Invalid apploader layout")
+        apploader = app_header + image.read(code_size + trailer_size)
+        if hashlib.sha256(apploader).hexdigest() != PROFILE["apploader_sha256"]:
+            raise ValueError("Apploader differs from the verified revision")
         image.seek(0)
         if hashlib.file_digest(image, "sha256").hexdigest() != PROFILE["disc_sha256"]:
             raise ValueError("Disc differs from the verified original")
     work.mkdir(parents=True, exist_ok=True)
-    dol = work / "main.dol"
-    if dol.exists() and dol.read_bytes() != payload:
-        raise FileExistsError(f"Choose a fresh work root. Existing DOL differs: {dol}")
-    if not dol.exists():
-        with dol.open("xb") as output:
-            output.write(payload)
-    return dol
+    inputs = {work / "main.dol": payload, work / "apploader.img": apploader}
+    for path, content in inputs.items():
+        if path.exists() and path.read_bytes() != content:
+            raise FileExistsError(f"Choose a fresh work root. Existing input differs: {path}")
+    for path, content in inputs.items():
+        if not path.exists():
+            with path.open("xb") as output:
+                output.write(content)
+    return work / "main.dol"
 
 
 def build(work: Path, bios: Path, library: Path | None, jobs: int) -> None:
     from common import digest, write_json
+    from prepare_apploader import prepare as prepare_apploader
     from reference_build import ReferenceBuild
 
     dol = work / "main.dol"
-    if digest(dol) != PROFILE["dol_sha256"]:
-        raise ValueError("Prepare the verified original DOL first")
+    app = work / "apploader.img"
+    for path, expected in ((dol, PROFILE["dol_sha256"]), (app, PROFILE["apploader_sha256"])):
+        if not path.is_file() or digest(path) != expected:
+            raise ValueError(f"Prepare the verified original input first: {path}")
     if library is not None and not library.is_file():
         raise FileNotFoundError(library)
     machine = ReferenceBuild(work, jobs, vulkan=False, coverage=True, native_gx=library)
     machine.configure()
-    machine.compile()
+    machine.compile("dolrecomp")
+    machine.compile("ipl_descramble")
     machine.firmware(bios, link=False)
     stamp = json.loads((machine.base / "ipl.json").read_text())
     compiler = machine.build / "reference/compiler" / ("dolrecomp" + machine.suffix)
+    prepare_apploader(work, compiler, app, jobs)
     output = work / "native-dol"
-    machine.command("generate-echoes", [compiler, "--gamecube", dol, output,
-                                     "--chunk-instructions", "1024", "-j", jobs])
     generated = output / "generated"
-    if not (generated / "generated.h").is_file():
-        raise RuntimeError("The compiler produced no Echoes DOL module")
+    generation_stamp = output / "identity.json"
+    chunk_instructions = "1024"
+    identity = {"dol": PROFILE["dol_sha256"], "compiler": digest(compiler),
+                "chunk_instructions": chunk_instructions}
+    previous = json.loads(generation_stamp.read_text()) if generation_stamp.is_file() else None
+    if previous != identity or not (generated / "generated.h").is_file():
+        machine.command("generate-echoes", [compiler, "--gamecube", dol, output,
+                                           "--chunk-instructions", chunk_instructions, "-j", jobs])
+        if not (generated / "generated.h").is_file():
+            raise RuntimeError("The compiler produced no Echoes DOL module")
+        write_json(generation_stamp, identity)
     machine.configure(Path(stamp["generated"]), generated, dol)
     machine.compile("gcn_boot")
     write_json(work / "echoes-build.json", {
         "disc_sha256": PROFILE["disc_sha256"],
         "dol_sha256": PROFILE["dol_sha256"],
-        "compiler_sha256": digest(compiler),
+        "apploader_sha256": PROFILE["apploader_sha256"],
+        "compiler_sha256": identity["compiler"],
         "runner": str(machine.runner),
         "runner_sha256": digest(machine.runner),
         "gx_library": str(library) if library else None,

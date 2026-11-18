@@ -16,14 +16,30 @@ python tools/echoes.py build --work-root $work --bios F:/Projects/gcnrecomp/bios
 python tools/echoes.py run --disc $disc --work-root $work --bios F:/Projects/gcnrecomp/bios --session first-boot
 ```
 
-The producer verifies the original disc and DOL hashes, recompiles the DOL
-and builds the mixed native discovery runner through the engine's real IPL
-bootstrap. A compatible GameCube native GX service can be supplied with
-`--gx-library`. The reference build uses the software renderer and DSP LLE.
+The producer verifies the original disc, apploader and DOL hashes. It
+recompiles the apploader and DOL and links them into the mixed native discovery
+runner through the engine's real IPL bootstrap. Supply a compatible GameCube
+native GX service with `--gx-library`. The reference build uses the software
+renderer and DSP LLE.
 The runner keeps each session's memory card and SRAM in a new private directory.
 Use the engine's loopback probe for screenshots, input and shutdown. The runtime
 records interpreter fallback and code-page misses during discovery.
 
-The pinned Echoes decompilation configuration identifies this DOL by its
-matching SHA-1 and lists the GameCube RELs and symbol files. Native REL
-coverage and multiplayer qualification are still in progress.
+## G2ME01 revision 0 checkpoints
+
+Use these addresses as loopback `checkpoint_arm` targets, or set
+`GCN_CHECKPOINT_PC` for the first stop. The decompilation also identifies the
+original RELs and their hashes. [Disc configuration](https://github.com/Phononenom/echoes/blob/d385ffc3b75768fb09d787281bd14677e544e4a5/config/G2ME01/config.yml) · [CC0 symbol map](https://github.com/Phononenom/echoes/blob/d385ffc3b75768fb09d787281bd14677e544e4a5/config/G2ME01/symbols.txt) · [License](https://github.com/Phononenom/echoes/blob/d385ffc3b75768fb09d787281bd14677e544e4a5/LICENSE)
+
+| Address | Function or event |
+| --- | --- |
+| `0x81200258` | Retail disc apploader entry |
+| `0x8000328C` | DOL entry, `__start` |
+| `0x801EFB00` | Game `main` |
+| `0x8037748C` | `PADRead`, GameCube SDK controller polling |
+| `0x80143884` | `StartGameFromFrontEnd` |
+| `0x8001E070` | `CMFGame::ActivateMultiplayerGui` |
+| `0x802226F0` | `CMultiplayerGui::Draw` |
+
+Multiplayer qualification requires a rendered local match and independent
+input from both players. The checkpoints help locate each stage of bring-up.
