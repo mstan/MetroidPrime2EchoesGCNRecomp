@@ -83,6 +83,10 @@ original RELs and their hashes. [Disc configuration](https://github.com/Phononen
 | `0x801EFB00` | Game `main` |
 | `0x8037748C` | `PADRead`, GameCube SDK controller polling |
 | `0x80013530` | `CPlayer::ProcessInput`, including the `CFinalInput` port index |
+| `0x8003E25C` | `CStateManager::ApplyDamage`, where both player IDs and the hit damage are available |
+| `0x800B4C8C` | `CScriptPickup::Think`, including dropped Bounty coins |
+| `0x80142464` | `CGameState::GetGameMode` |
+| `0x80195FB8` | `CGMCoin::GetItemAmount`, which queries the Bounty item in each player's state |
 | `0x80226CE0` | `CFrontEndGameMode` constructor |
 | `0x80143884` | `StartGameFromFrontEnd` |
 | `0x8001E070` | `CMFGame::ActivateMultiplayerGui` |
@@ -119,6 +123,11 @@ area IDs. The world names come from the original `Metroid6.pak` resource map.
 
 Multiplayer qualification requires a rendered local match and independent
 input from all four players. The checkpoints help locate each stage of bring-up.
+For a Bounty replay, the original drop is an ordinary `CScriptPickup` with
+item ID `0x50`. The pickup handler updates the player state when it touches a
+player. The game mode is available from the live `gpGameState` at `0x80418EB8`
+via the pointer at offset `0x19C`. Read that pointer when native code inlines
+the timer call.
 For controlled input through the debug interface, controller ports are numbered
 0 through 3. Connect a neutral second controller with this command.
 
