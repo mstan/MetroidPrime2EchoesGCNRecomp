@@ -144,6 +144,7 @@ def run(work: Path, bios: Path, disc: Path, session: str, port: int, blocks: int
                GCN_DSP_ROM=str(bios / "dsp_rom.bin"), GCN_DSP_COEF=str(bios / "dsp_coef.bin"),
                GCN_SRAM_FILE=str(out / "SRAM.raw"), GCN_MEMCARD_A=str(out / "MemoryCardA.raw"),
                GCN_DISC=str(disc), GCN_DEBUG_PORT=str(port), GCN_DEBUG_HISTORY="0",
+               GCN_PRESENT_STATS="1",
                GCN_AUDIO="0", GCN_AUDIO_MUTE="1", GCN_RTC_FIXED="803433600",
                GCN_WINDOW="1" if library else "0", GCNLLR_BACKGROUND="1",
                SDL_WINDOW_ACTIVATE_WHEN_SHOWN="0", GCN_GX_BACKEND="software",
