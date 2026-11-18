@@ -29,6 +29,13 @@ python tools/echoes.py build --work-root $work --bios F:/Projects/gcnrecomp/bios
 The runner keeps each session's memory card and SRAM in a new private directory.
 Use the engine's loopback probe for screenshots, input and shutdown. The runtime
 records interpreter fallback and code-page misses during discovery.
+Summarize a run with the engine's `misses` command. It writes
+`native-misses-summary.json` beside the journal and references each captured
+guest code page by its address and checksum.
+
+```powershell
+python gcnllr/tools/gcnllr.py misses --work-root $work --session first-boot | Out-Null
+```
 
 ## G2ME01 revision 0 checkpoints
 
