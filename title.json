@@ -14,6 +14,27 @@
   "dol_sha256": "7621e7571e0ee4e098a40bc8a0a3647811bd944e43025229426c7deae1760684",
   "dol_sha1": "6ef9b491d0cc08bc81a124fdedb8bfaec34d0010",
   "display_pixel_aspect_address": "0x80418AF8",
+  "adaptive_camera_frustum": {
+    "constructor": "0x80302518",
+    "render_returns": ["0x80039110", "0x8003B17C", "0x8003B3B4"]
+  },
+  "netplay_draw_gui": "0x8001EB88",
+  "netplay_draw_scoreboard": "0x802226F0",
+  "multiplayer_arena_unlock": {
+    "module": "ScriptGui",
+    "module_id": 60,
+    "map_lock_test": "0x2AC4"
+  },
+  "function_native": {
+    "replay_pad_read": "0x8037748C",
+    "os_link": "0x8037305C",
+    "os_unlink": "0x803735B0",
+    "timebase_wait": "0x8028C24C",
+    "wait_digest": "0x565888E70E7D2136",
+    "clock_digest": "0x91E6B5DC6F78B19B",
+    "thread_save": "0x80375764",
+    "thread_rfi": "0x8036F924"
+  },
   "annotation_repository": "https://github.com/Phononenom/echoes",
   "annotation_commit": "d385ffc3b75768fb09d787281bd14677e544e4a5",
   "annotation_config": "config/G2ME01/config.yml"

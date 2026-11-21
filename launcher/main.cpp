@@ -3,6 +3,9 @@
 #include "gamecube_input.hpp"
 #include "recomp_launcher.h"
 #include "sha256.h"
+#if ECHOES_NETPLAY
+#include "recomp_netplay_host.h"
+#endif
 #include <SDL3/SDL.h>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -11,6 +14,7 @@
 #endif
 
 #include <array>
+#include <charconv>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -24,6 +28,17 @@ namespace {
 namespace fs = std::filesystem;
 constexpr char diagnostics_id[] = "echoes.gameplay-diagnostics";
 constexpr char widescreen_id[] = "echoes.widescreen";
+constexpr char interpolation_id[] = "echoes.frame-interpolation";
+constexpr char interpolation_rate_id[] = "target-fps";
+constexpr std::array presentation_rates{30, 60, 120};
+constexpr int default_presentation_rate = 60;
+
+bool supported_presentation_rate(int rate) {
+    for (int choice : presentation_rates)
+        if (rate == choice)
+            return true;
+    return false;
+}
 
 template <size_t Size>
 void copy(char (&target)[Size], std::string_view text) {
@@ -36,6 +51,9 @@ struct Profile {
     std::string bios;
     bool diagnostics = true;
     bool fit_to_screen = true;
+    bool supersampling = false;
+    bool interpolation = true;
+    int interpolation_rate = default_presentation_rate;
 
     fs::path settings() const { return fs::u8path(directory) / "launcher.cfg"; }
 
@@ -52,6 +70,15 @@ struct Profile {
             bool fit;
             if (file >> fit)
                 fit_to_screen = fit;
+            bool scale;
+            if (file >> scale)
+                supersampling = scale;
+            bool smooth;
+            if (file >> smooth)
+                interpolation = smooth;
+            int rate;
+            if ((file >> rate) && supported_presentation_rate(rate))
+                interpolation_rate = rate;
         }
     }
 
@@ -61,7 +88,8 @@ struct Profile {
         pending += "." + std::to_string(SDL_GetPerformanceCounter()) + ".tmp";
         std::ofstream file(pending);
         file << std::quoted(disc) << '\n' << std::quoted(bios) << '\n'
-             << diagnostics << '\n' << fit_to_screen << '\n';
+             << diagnostics << '\n' << fit_to_screen << '\n' << supersampling << '\n'
+             << interpolation << '\n' << interpolation_rate << '\n';
         file.close();
         if (file && SDL_RenamePath(pending.u8string().c_str(), current.u8string().c_str()))
             return true;
@@ -117,6 +145,7 @@ int verify_disc(const char* path, RecompLauncherCDiscVerify* out) {
         return 1;
     }
     out->iso_ok = 1;
+    out->netplay_ok = 1;
     out->verdict = 1;
     copy(out->serial, disc_id);
     copy(out->region, "USA");
@@ -141,16 +170,27 @@ struct Mod {
     bool Profile::*enabled;
 };
 
-constexpr Mod mods_catalog[]{
-    {widescreen_id, "Fit to screen",
-     "Fill the game window and adjust each local player's camera as the window resizes.",
-     &Profile::fit_to_screen},
-    {diagnostics_id, "Gameplay Diagnostics",
-     "Record CPU fallback and guest code-page misses in each game session.",
-     &Profile::diagnostics},
-};
+const auto mods_catalog = [] {
+    std::vector<Mod> mods{
+        {widescreen_id, "Fit to screen",
+         "Fill the game window and adjust each local player's camera as the window resizes.",
+         &Profile::fit_to_screen},
+        {diagnostics_id, "Gameplay Diagnostics",
+         "Record CPU fallback and guest code-page misses in each game session.",
+         &Profile::diagnostics},
+    };
+    if (efb_supersampling)
+        mods.push_back({"echoes.supersampling", "2× supersampling",
+            "Render at 1280×960 and average four samples per output pixel to smooth edges.",
+            &Profile::supersampling});
+    if (scanout_interpolation)
+        mods.push_back({interpolation_id, "Frame interpolation",
+            "Choose native 30 fps or generate in-between frames for 60 or 120 fps.",
+            &Profile::interpolation});
+    return mods;
+}();
 
-int mod_count(void*) { return static_cast<int>(std::size(mods_catalog)); }
+int mod_count(void*) { return static_cast<int>(mods_catalog.size()); }
 
 int mod_package(void* context, int index, RecompLauncherCModPackage* out) {
     if (index < 0 || index >= mod_count(context))
@@ -161,6 +201,7 @@ int mod_package(void* context, int index, RecompLauncherCModPackage* out) {
     copy(out->name, mod.name);
     copy(out->description, mod.description);
     out->enabled = static_cast<Profile*>(context)->*mod.enabled;
+    out->option_count = std::strcmp(mod.id, interpolation_id) == 0 ? 1 : 0;
     return 1;
 }
 
@@ -175,6 +216,53 @@ int mod_feature(void* context, int index, RecompLauncherCModFeature* out) {
     copy(out->name, mod.name);
     copy(out->description, mod.description);
     out->enabled = static_cast<Profile*>(context)->*mod.enabled;
+    if (std::strcmp(mod.id, interpolation_id) == 0) {
+        out->option_count = 1;
+        out->channel = RECOMP_MOD_CHANNEL_EXPERIMENTAL;
+    }
+    return 1;
+}
+
+int interpolation_option(void* context, const char* package, int index, RecompLauncherCModOption* out) {
+    if (!scanout_interpolation || !package || index != 0 || std::strcmp(package, interpolation_id))
+        return 0;
+    copy(out->id, interpolation_rate_id);
+    copy(out->label, "Presentation rate");
+    copy(out->description, "30 fps uses native frames. 60 and 120 fps add generated frames.");
+    copy(out->value, std::to_string(static_cast<Profile*>(context)->interpolation_rate));
+    copy(out->default_value, std::to_string(default_presentation_rate));
+    out->type = RECOMP_MOD_OPTION_CHOICE;
+    out->choice_count = static_cast<int>(presentation_rates.size());
+    return 1;
+}
+
+int interpolation_choice(void*, const char* package, const char* option, int index,
+                         RecompLauncherCModChoice* out) {
+    if (!scanout_interpolation || !package || !option || std::strcmp(package, interpolation_id) ||
+        std::strcmp(option, interpolation_rate_id) ||
+        index < 0 || index >= static_cast<int>(presentation_rates.size()))
+        return 0;
+    const auto rate = std::to_string(presentation_rates[index]);
+    copy(out->value, rate);
+    copy(out->label, rate + " fps");
+    return 1;
+}
+
+int set_interpolation_option(void* context, const char* package, const char* option, const char* value) {
+    if (!scanout_interpolation || !package || !option || !value ||
+        std::strcmp(package, interpolation_id) || std::strcmp(option, interpolation_rate_id))
+        return 0;
+    const char* end = value + std::strlen(value);
+    int rate{};
+    const auto parsed = std::from_chars(value, end, rate);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || !supported_presentation_rate(rate))
+        return 0;
+    auto& profile = *static_cast<Profile*>(context);
+    Profile proposed = profile;
+    proposed.interpolation_rate = rate;
+    if (!proposed.save())
+        return 0;
+    profile = std::move(proposed);
     return 1;
 }
 
@@ -182,7 +270,8 @@ int set_mod(void* context, const char* package, int enabled) {
     if (!package)
         return 0;
     auto& profile = *static_cast<Profile*>(context);
-    for (const auto& mod : mods_catalog) {
+    for (int i = 0; i < mod_count(context); ++i) {
+        const auto& mod = mods_catalog[i];
         if (std::strcmp(package, mod.id))
             continue;
         Profile proposed = profile;
@@ -199,8 +288,10 @@ int set_feature(void* context, const char* package, const char* feature, int ena
     return feature && package && !std::strcmp(feature, package) && set_mod(context, package, enabled);
 }
 
-int launch_game(const Profile& profile, bool background, const std::string& debug_port) {
+int launch_game(const Profile& profile, bool background, const std::string& debug_port,
+                const RecompLauncherCNetplayLaunch* match = nullptr) {
     const std::string bios = fs::u8path(profile.bios).parent_path().u8string();
+    const std::string interpolation_rate = std::to_string(profile.interpolation ? profile.interpolation_rate : 30);
     std::vector<const char*> arguments{python_path, runner_script, "play", "--work-root", work_root,
         "--profile", profile.directory.c_str(), "--disc", profile.disc.c_str(), "--bios", bios.c_str(),
         "--port", debug_port.c_str()};
@@ -208,14 +299,53 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
         arguments.push_back("--no-diagnostics");
     if (!profile.fit_to_screen)
         arguments.push_back("--no-fit-to-screen");
+    if (efb_supersampling) {
+        arguments.push_back("--efb-scale");
+        arguments.push_back(profile.supersampling ? "2" : "1");
+    }
+    if (scanout_interpolation) {
+        arguments.push_back("--interpolation-fps");
+        arguments.push_back(interpolation_rate.c_str());
+    }
     if (background)
         arguments.push_back("--background");
+    std::array<std::string, 4> match_values;
+    if (match) {
+        if (match->player_count < 2 || match->player_count > 4 || match->is_spectator ||
+            match->host_spectates || match->transport_ice_hub || match->rollback ||
+            match->local_slot < 0 || match->local_slot >= match->player_count)
+            throw std::runtime_error("Echoes requires a seated delay-sync match.");
+        match_values[0] = std::to_string(match->session_id);
+        match_values[1] = std::to_string(match->local_slot);
+        match_values[2] = std::to_string(match->input_delay);
+        for (int i = 0; i < match->player_count; ++i) {
+            const int port = match->slot_port_valid ? match->slot_port[i] : i;
+            if (port < 0 || port > 3)
+                throw std::runtime_error("The match contains an invalid GameCube controller seat.");
+            match_values[3].push_back(static_cast<char>('0' + port));
+        }
+        arguments.push_back("--netplay");
+        for (const auto& value : match_values)
+            arguments.push_back(value.c_str());
+        arguments.push_back(match->bind_hostport);
+        arguments.push_back(match->peer_hostport);
+    }
     arguments.push_back(nullptr);
     SDL_Process* process = SDL_CreateProcess(arguments.data(), false);
     if (!process)
         throw std::runtime_error(SDL_GetError());
     int code = 1;
-    const bool exited = SDL_WaitProcess(process, true, &code);
+    bool exited;
+#if ECHOES_NETPLAY
+    if (match) {
+        rnet_lobby_host_relay_release_port();
+        while (!(exited = SDL_WaitProcess(process, false, &code))) {
+            rnet_lobby_pump();
+            SDL_Delay(10);
+        }
+    } else
+#endif
+        exited = SDL_WaitProcess(process, true, &code);
     SDL_DestroyProcess(process);
     if (!exited || code != 0)
         throw std::runtime_error("The game could not start or exited with an error. See play-error.log in the profile directory.");
@@ -261,9 +391,27 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     mods.package_count = mod_count;
     mods.package_get = mod_package;
     mods.set_enabled = set_mod;
+    mods.option_get = interpolation_option;
+    mods.choice_get = interpolation_choice;
+    mods.set_option = set_interpolation_option;
     mods.feature_count = mod_count;
     mods.feature_get = mod_feature;
     mods.feature_enable = set_feature;
+    mods.feature_option_get = [](void* context, const char* package, const char* feature,
+                                 int index, RecompLauncherCModOption* out) {
+        return package && feature && !std::strcmp(package, feature)
+            ? interpolation_option(context, package, index, out) : 0;
+    };
+    mods.feature_choice_get = [](void* context, const char* package, const char* feature,
+                                 const char* option, int index, RecompLauncherCModChoice* out) {
+        return package && feature && !std::strcmp(package, feature)
+            ? interpolation_choice(context, package, option, index, out) : 0;
+    };
+    mods.feature_set_option = [](void* context, const char* package, const char* feature,
+                                 const char* option, const char* value) {
+        return package && feature && !std::strcmp(package, feature)
+            ? set_interpolation_option(context, package, option, value) : 0;
+    };
 
     const std::string config = (fs::u8path(profile.directory) / "ui.ini").u8string();
     const std::string binds = (fs::u8path(profile.directory) / "keybinds.ini").u8string();
@@ -288,6 +436,33 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     game.keybinds_path = binds.c_str();
     game.lock_device = 1;
     game.mods = &mods;
+#if ECHOES_NETPLAY
+    RecompNetplayHostHooks netplay{};
+    netplay.game_name = title_name;
+    netplay.game_version = netplay_version;
+    netplay.content_fingerprint = disc_sha256;
+    netplay.default_lobby_name = "Echoes Multiplayer";
+    netplay.platform = "gamecube";
+    netplay.input_player = 0;
+    netplay.netplay_max_players = 4;
+    netplay.netplay_delay_sync_from_players = 2;
+    netplay.fill_match_caps = [](void*, const RecompLauncherCSettings*, RNetLobbyMatchCaps* caps) {
+        caps->rollback = 0;
+        caps->input_prediction = 0;
+    };
+    if (recomp_netplay_host_init(&netplay))
+        throw std::runtime_error("Recomp Net could not initialize.");
+    const struct LobbyLifetime {
+        ~LobbyLifetime() { recomp_netplay_host_shutdown(); }
+    } lobby_lifetime;
+    rnet_lobby_set_relay_host_pref(0);
+    RecompLauncherCNetplayCallbacks callbacks = *recomp_netplay_host_callbacks();
+    callbacks.rollback_set = nullptr;
+    callbacks.input_prediction_set = nullptr;
+    callbacks.relay_via_ice_set = nullptr;
+    game.netplay_supported = 1;
+    game.netplay = &callbacks;
+#endif
 
     RecompLauncherCSettings settings{};
     settings.window_scale = 2;
@@ -299,7 +474,6 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     if (!base)
         throw std::runtime_error(SDL_GetError());
     const std::string assets = (fs::u8path(base) / "assets").u8string();
-    const std::string initial_image = profile.disc;
     char chosen[4096]{};
     // Shared UI fallbacks also use the process directory for preference files.
     fs::current_path(fs::u8path(profile.directory));
@@ -307,15 +481,30 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
         !gcnllr::gamecube_input::save("controllers.cfg", gcnllr::gamecube_input::defaults()))
         throw std::runtime_error("The default controller settings could not be saved.");
     recomp_launcher_set_window_hidden(background);
-    const int result = recomp_launcher_run_window(title_name, &settings, &game, assets.c_str(),
-                                                 initial_image.c_str(), chosen, sizeof(chosen));
-    if (result == RECOMP_LAUNCHER_RESULT_QUIT)
-        return 0;
-    if (result != RECOMP_LAUNCHER_RESULT_LAUNCH)
-        throw std::runtime_error("The shared launcher could not open.");
-    if (persist_setup(&profile, chosen, settings.bios_path) != 0)
-        throw std::runtime_error("The launcher profile could not be saved.");
-    return launch_game(profile, background, debug_port);
+    while (true) {
+        settings.netplay_launch = {};
+        const int result = recomp_launcher_run_window(title_name, &settings, &game, assets.c_str(),
+                                                       profile.disc.c_str(), chosen, sizeof(chosen));
+        if (result == RECOMP_LAUNCHER_RESULT_QUIT)
+            return 0;
+        if (result != RECOMP_LAUNCHER_RESULT_LAUNCH)
+            throw std::runtime_error("The shared launcher could not open.");
+        if (persist_setup(&profile, chosen, settings.bios_path) != 0)
+            throw std::runtime_error("The launcher profile could not be saved.");
+#if ECHOES_NETPLAY
+        if (settings.netplay_launch.enabled) {
+            try {
+                launch_game(profile, background, debug_port, &settings.netplay_launch);
+            } catch (const std::exception& error) {
+                std::ofstream(fs::u8path(profile.directory) / "launcher-error.log") << error.what() << '\n';
+                recomp_netplay_host_set_runtime_error(error.what());
+            }
+            recomp_netplay_host_begin_soft_return(&game, 1);
+            continue;
+        }
+#endif
+        return launch_game(profile, background, debug_port);
+    }
 }
 }  // namespace
 

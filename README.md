@@ -49,6 +49,47 @@ Use a native G2ME01 module and matching hardware GX host. Play verifies the
 module, host, renderer libraries, disc and firmware against their hashes before
 startup. The launcher uses its standard controller settings and memory card.
 
+For the function-native host, prepare the disc with `--rels` and run
+`python tools/echoes.py prepare-function-native --work-root WORK --compiler COMPILER --annotations CHECKOUT`.
+Pass the returned manifest to `gcnllr/tools/recompcore_build.py` with
+`--function-native-sources`. Use the resulting `native_host` on its own in
+the title build receipt. The Echoes 2× HLE combination uses
+`--function-stack-spans --sdk lle --memory-cache visible --gx-copies gpu-owned
+--gx-frame-packets --gx-one-copy --persistent-geometry --service-stack native-memory`.
+
+For a host with integer EFB scaling, add `"efb_supersampling": true` to
+`echoes-build.json` before building the launcher. Enable **2× supersampling**
+in Mods to render at 1280×960. The display copy averages four samples for
+each original output pixel. The launcher remembers the choice in the player
+profile. The `play` command also accepts `--efb-scale N` for other positive
+integer scales supported by the GPU.
+
+Supported Windows builds default to 60 fps presentation. Under **Mods →
+Frame interpolation → Presentation rate**, choose native 30 fps or interpolated
+60 or 120 fps. The game clock and controls keep their original cadence.
+Generated frames can add presentation latency, and the renderer drops them
+when it falls behind. The command-line `play --interpolation-fps` override
+still accepts higher targets for benchmarking.
+
+The rev 0 geometry bindings cover the box and frustum visibility predicates,
+title and SDK affine matrix products, and the current-material path in
+`CCubeModel::DrawSurface`. Run `python tools/echoes.py prepare-geometry-shard
+--dol <main.dol> --source <generated.c> --output <native.c>` on the generated
+shards containing the desired entries. Compile the resulting files into the HLE
+module. The original shards build the reference module.
+
+Pass `--skinning` to prepare the model-space skinning candidate in the shard
+containing `CSkinRules::BuildAccumulatedTransforms`. The candidate combines
+bind-pose adjustment and virtual-bone blending and can reuse its transforms for
+draws with the same pose and bindings. Compile the original shard for the
+reference skinning provider.
+
+Build the Aurora retail renderer with `-DGCNLLR_COMPILED_SURFACES=ON` to test
+prepared geometry. Each supported display list owns its vertex data, triangle
+indices and vertex-array extents. GPU uploads can serve multiple views in one
+frame packet. A RAM rewrite or a changed vertex layout triggers recompilation.
+Stateful display lists use the GX command processor.
+
 ## Build the game runtime
 
 ```powershell
@@ -88,6 +129,31 @@ guest code page by its address and checksum.
 ```powershell
 python gcnllr/tools/gcnllr.py misses --work-root $work --session first-boot | Out-Null
 ```
+
+## Recomp Net multiplayer
+
+Build the function-native runtime with `recompcore_build.py --netplay` and the
+queued Aurora renderer. The launcher reads the runtime receipt and adds
+**Netplay** when that runtime supports it. **Online** connects to Recomp Net
+and uses its account sign-in and waiting rooms. LAN and Direct IP use the
+same launch menu without an online account. For an offline dependency
+checkout, pass `--recomp-net-root` to the runtime builder and
+`-DGCNLLR_RECOMP_NET_ROOT` to CMake when configuring the launcher.
+
+Join the room, ready up, then choose Multiplayer in the original Echoes menu.
+Use controller 1 on each PC. Each peer's input goes to its GameCube seat in
+the same synchronized match. The launcher requires matching builds and the
+verified disc. Network play boots with isolated console settings and no
+memory card attached.
+
+During a match each peer sees its own view at the original split-screen
+aspect ratio, with a copy of the shared timer and scores. Two-player views
+are wide and may appear letterboxed. Menus, full-screen cinematics and
+results use the original shared view.
+
+The function-native title enables all six maps in the multiplayer selector
+by default, including Pipeline and Spires. This hidden mod applies only
+to the game's map eligibility check.
 
 ## Adaptive widescreen
 

@@ -155,6 +155,141 @@ def discovery_firmware(machine, stamp: dict) -> Path:
     return generated
 
 
+def enable_default_multiplayer_arenas(rel: Path, output: Path, binding: dict) -> None:
+    from rel_format import executable_sections
+
+    original = rel.read_bytes()
+    module, sections = executable_sections(original)
+    test = int(binding["map_lock_test"], 0)
+    if (module != binding["module_id"] or len(sections) != 1 or sections[0].index != 1 or
+            b"UnlockMap%d\0" not in original or b"UnlockMusic%d\0" not in original):
+        raise ValueError("The arena mod requires the verified retail front-end module")
+    catalog = (output / "native_rel_catalog.c").read_text(encoding="utf-8")
+    base = re.search(r"\.module_id=60u,\.section=1u,\.canonical=0x([0-9A-F]+)u", catalog)
+    if not base or not 0 < test < len(sections[0].code):
+        raise ValueError("The retail front-end map predicate is missing")
+    marker = f"loc_{int(base[1], 16) + test:08X}: ;\n    work += 5u;\n"
+    targets = []
+    for shard in output.glob("native_rel_[0-9]*.c"):
+        source = shard.read_text(encoding="utf-8")
+        if marker in source:
+            targets.append((shard, source))
+    if len(targets) != 1:
+        raise ValueError("The retail front-end map predicate changed during code generation")
+    shard, source = targets[0]
+    if source.count(marker) != 1:
+        raise ValueError("The retail front-end map predicate is ambiguous")
+    # This predicate sends OPEN/CLOS to the UnlockMap%d switches. Keep the
+    # original music, completion and save variables and their callers intact.
+    mod = ('    { const char* setting=getenv("ECHOES_UNLOCK_MULTIPLAYER_ARENAS");\n'
+           '      if (!setting || strcmp(setting,"0")!=0) r[0]=1u; }\n')
+    shard.write_text(source.replace(marker, marker + mod), encoding="utf-8")
+
+
+def match_adaptive_camera_frustum(output: Path, binding: dict, pixel_aspect: str) -> Path:
+    constructor = f'{int(binding["constructor"], 0):08X}'
+    entry = f"void dr_native_{constructor}(DrNativeCpu* cpu, u8* mem) {{\n"
+    angle = "    f[25].lane[1] = f[25].lane[0] = (f32)(f[25].lane[0] * f[26].lane[0]);\n"
+    callers = " ||\n        ".join(
+        f"visibility_caller == {address}u" for address in binding["render_returns"])
+    # The retail constructor multiplies the half-angle by the aspect before
+    # taking its tangent. At wide split-screen aspects that can cross pi/2
+    # and invert the sides. Use the same near-plane width as the projection.
+    correction = (
+        f"    if (({callers}) &&\n"
+        f"        dr_native_memory_read(cpu,mem,{pixel_aspect}u,4,true,work) != 0x3F800000u) {{\n"
+        "        f[25].lane[1] = f[25].lane[0] =\n"
+        "            atan2f((f32)(f[1].lane[0] * f[26].lane[0]), (f32)f[27].lane[0]);\n"
+        "    } else {\n"
+        f"{angle}"
+        "    }\n"
+    )
+    matches = []
+    for shard in output.glob("native_[0-9]*.c"):
+        text = shard.read_text(encoding="utf-8")
+        if entry in text:
+            matches.append((shard, text))
+    if len(matches) != 1 or matches[0][1].count(entry) != 1:
+        raise ValueError("Expected one verified Echoes frustum constructor")
+    shard, text = matches[0]
+    head, rest = text.split(entry, 1)
+    body, end, tail = rest.partition("\n}\n")
+    if not end or body.count(angle) != 1:
+        raise ValueError("The Echoes frustum constructor changed during code generation")
+    body = "    const u32 visibility_caller = cpu->lr;\n" + body.replace(angle, correction)
+    shard.write_text("#include <math.h>\n" + head + entry + body + end + tail, encoding="utf-8")
+    return shard
+
+
+def prepare_function_native(work: Path, compiler: Path, annotations: Path) -> Path:
+    from common import digest, write_json
+    from native_title import checked_checkout
+
+    checked_checkout(annotations, PROFILE["annotation_commit"])
+    config = annotations / Path(PROFILE["annotation_config"]).parent
+    symbols = config / "symbols.txt"
+    dol = work / "main.dol"
+    if digest(dol) != PROFILE["dol_sha256"]:
+        raise ValueError("Prepared DOL differs from the verified revision")
+
+    rel_root = work / "retail-rels"
+    rels = json.loads((rel_root / "identity.json").read_text(encoding="utf-8"))
+    modules = rels["modules"]
+    if rels["disc_sha256"] != PROFILE["disc_sha256"] or len(modules) != PROFILE["rel_count"]:
+        raise ValueError("Prepare the complete verified Echoes REL inventory first")
+    for name, checksum in modules.items():
+        if not re.fullmatch(r"[A-Za-z0-9_]+\.rel", name) or digest(rel_root / name) != checksum:
+            raise ValueError(f"Prepared REL differs from the verified original: {name}")
+
+    identity = {"dol": PROFILE["dol_sha256"], "rels": modules,
+                "annotations": PROFILE["annotation_commit"], "compiler": digest(compiler),
+                "bindings": PROFILE["function_native"], "netplay_draw_gui": PROFILE["netplay_draw_gui"],
+                "netplay_draw_scoreboard": PROFILE["netplay_draw_scoreboard"],
+                "adaptive_camera_frustum": PROFILE["adaptive_camera_frustum"],
+                "display_pixel_aspect_address": PROFILE["display_pixel_aspect_address"],
+                "arena_unlock": PROFILE["multiplayer_arena_unlock"]}
+    key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:24]
+    output = work / "function-native" / key
+    output.mkdir(parents=True, exist_ok=True)
+    manifest = output / "native_sources.cmake"
+    with lock_file(output / "generate.lock", "This Echoes source generation is already running."):
+        if manifest.is_file():
+            return manifest
+
+        hooks = identity["bindings"]
+        subprocess.run([compiler, "function-native", dol, symbols, output / "dol",
+                        hooks["replay_pad_read"], hooks["os_link"], hooks["os_unlink"],
+                        hooks["timebase_wait"], hooks["wait_digest"], hooks["clock_digest"],
+                        hooks["thread_save"], hooks["thread_rfi"], identity["netplay_draw_gui"],
+                        identity["netplay_draw_scoreboard"]], check=True)
+        match_adaptive_camera_frustum(output / "dol", identity["adaptive_camera_frustum"],
+                                      identity["display_pixel_aspect_address"])
+        includes = ["dol/native_sources.cmake"]
+        # Canonical addresses label independent RELs in emitted code. The runtime
+        # binds these labels to the actual SDK Link/Unlink placements.
+        canonical = 0xc0400000
+        for name in sorted(modules):
+            rel = rel_root / name
+            destination = f"rels/{rel.stem}"
+            subprocess.run([compiler, "function-native-rel", rel,
+                            config / "rels" / rel.stem / "symbols.txt", output / destination,
+                            hex(canonical), symbols], check=True)
+            if rel.stem == identity["arena_unlock"]["module"]:
+                enable_default_multiplayer_arenas(rel, output / destination, identity["arena_unlock"])
+            includes.append(f"{destination}/native_rel_sources.cmake")
+            canonical += (rel.stat().st_size + 0x1ffff) & ~0xffff
+        write_json(output / "identity.json", identity)
+        pending = output / "native_sources.cmake.tmp"
+        title_view = (ROOT / "runtime" / "echoes_netplay_view.c").as_posix()
+        pending.write_text(f'set(DR_NATIVE_NETPLAY_VIEW "{title_view}")\n'
+                           f'set(DR_NATIVE_NETPLAY_VIEW_ENTRY "{identity["netplay_draw_gui"]}")\n' +
+                           f'set(DR_NATIVE_NETPLAY_OVERLAY_ENTRY "{identity["netplay_draw_scoreboard"]}")\n' +
+                           "".join(f'include("${{CMAKE_CURRENT_LIST_DIR}}/{path}")\n' for path in includes),
+                           encoding="utf-8")
+        pending.replace(manifest)
+    return manifest
+
+
 def build(work: Path, bios: Path, library: Path, jobs: int, discovery: bool, *,
           strict: bool = False, dsp_captures: Path | None = None,
           title_vectors: Path | None = None, controller_profiles: bool = False,
@@ -325,32 +460,40 @@ def run(work: Path, bios: Path, disc: Path, session: str, port: int, blocks: int
 
 
 @contextmanager
-def lock_profile(profile: Path):
-    # Keep the lock until the runtime has flushed its shared SRAM and card.
-    with (profile / "game.lock").open("a+b") as lock:
+def lock_file(path: Path, busy: str):
+    with path.open("a+b") as lock:
         if os.name == "nt":
             import msvcrt
             lock.seek(0)
             try:
                 msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError as error:
-                raise RuntimeError("This Echoes profile is already in use.") from error
+                raise RuntimeError(busy) from error
         else:
             import fcntl
             try:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:
-                raise RuntimeError("This Echoes profile is already in use.") from error
+                raise RuntimeError(busy) from error
         yield
 
 
 def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: Path,
                     session: str, port: int, *, background: bool, diagnostics: bool,
-                    fit_to_screen: bool) -> int:
+                    fit_to_screen: bool, efb_scale: int | None = None,
+                    interpolation_fps: int = 0, netplay: list[str] | None = None) -> int:
     from common import environment, write_json
     from native_title import closure
 
-    inputs = closure(Path(receipt["native_host"]), Path(receipt["native_module"]), bios, disc)
+    module = receipt.get("native_module")
+    if interpolation_fps or netplay:
+        host_build = json.loads(Path(receipt["native_host"]).read_text(encoding="utf-8"))
+        features = host_build.get("configuration", {})
+        if interpolation_fps and (os.name != "nt" or not features.get("scanout_interpolation")):
+            raise ValueError("Frame interpolation requires a compatible Windows GX build.")
+        if netplay and not features.get("netplay"):
+            raise ValueError("This Echoes runtime was built without Recomp Net.")
+    inputs = closure(Path(receipt["native_host"]), Path(module) if module is not None else None, bios, disc)
     if inputs["disc"]["sha256"] != PROFILE["disc_sha256"]:
         raise ValueError("Disc differs from the verified original")
     stamp = json.loads((work / "reference/ipl.json").read_text(encoding="utf-8"))
@@ -360,27 +503,40 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
 
     out = profile / "sessions" / session
     out.mkdir(parents=True, exist_ok=False)
-    display = out / "display-cache"
-    display.mkdir()
-    card = profile / "MemoryCardA.raw"
-    if not card.exists():
-        with card.open("xb") as new_card:
-            new_card.write(b"\xff" * 0x1000000)
-    command = [inputs["executable"]["path"], str(bios / "ipl.bin"), "--play",
-               "--module", inputs["module"]["path"], "--disc", str(disc),
-               "--graphics", str(profile), str(display), "--card-a", str(card),
-               "--sram", str(profile / "SRAM.raw")]
+    # The profile lock also protects the renderer cache across Play sessions.
+    display = profile / "display-cache"
+    display.mkdir(exist_ok=True)
+    command = [inputs["executable"]["path"], str(bios / "ipl.bin"), "--play", "--disc", str(disc),
+               "--graphics", str(profile), str(display)]
+    if netplay:
+        hashes = [inputs["executable"]["sha256"], inputs["disc"]["sha256"],
+                  *[entry["sha256"] for _, entry in sorted(inputs["bios"].items())]]
+        identity = hashlib.sha256("".join(hashes).encode("ascii")).hexdigest()[:8]
+        command.extend(("--netplay", *netplay, identity))
+    else:
+        card = profile / "MemoryCardA.raw"
+        if not card.exists():
+            with card.open("xb") as new_card:
+                new_card.write(b"\xff" * 0x1000000)
+        command.extend(("--card-a", str(card), "--sram", str(profile / "SRAM.raw")))
+    if "module" in inputs:
+        command.extend(("--module", inputs["module"]["path"]))
     if port:
         command.extend(("--debug-port", str(port)))
     if background:
         command.extend(("--hidden", "--mute"))
     env = environment(out, playback=not background)
+    if efb_scale is not None:
+        env["GCNLLR_EFB_SCALE"] = str(efb_scale)
+    env["GCNLLR_FRAME_INTERPOLATION"] = str(interpolation_fps)
+    if netplay:
+        env["ECHOES_UNLOCK_MULTIPLAYER_ARENAS"] = "1"
     env.update(GCN_WINDOW_TITLE=PROFILE["name"], GCNLLR_NATIVE_CAPTURE="1" if diagnostics else "0",
                SDL_WINDOW_ACTIVATE_WHEN_SHOWN="0" if background else "1")
     env.pop("GCNLLR_CONTROLLER_PROFILE", None)
     env.pop("GCNLLR_FRAME_TIMES", None)
     env.pop("GCNLLR_DISPLAY_PIXEL_ASPECT", None)
-    if fit_to_screen:
+    if fit_to_screen and not netplay:
         env["GCNLLR_DISPLAY_PIXEL_ASPECT"] = PROFILE["display_pixel_aspect_address"]
     controllers = profile / "controllers.cfg"
     if controllers.is_file() and receipt.get("controller_profiles"):
@@ -388,7 +544,13 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
     if diagnostics:
         env["GCNLLR_FRAME_TIMES"] = str(out / "frame-times.csv")
     write_json(out / "session.json", {"build": inputs, "command": command,
-                                     "debug_port": port, "fit_to_screen": fit_to_screen, "accepted": False})
+                                     "debug_port": port, "fit_to_screen": fit_to_screen and netplay is None,
+                                     "netplay": netplay is not None,
+                                     "multiplayer_arena_unlock_requested":
+                                         env.get("ECHOES_UNLOCK_MULTIPLAYER_ARENAS") != "0",
+                                     "requested_efb_scale": env.get("GCNLLR_EFB_SCALE", "1"),
+                                     "frame_interpolation": bool(interpolation_fps),
+                                     "interpolation_fps": interpolation_fps, "accepted": False})
     with (out / "run.log").open("xb") as log:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         return subprocess.run(command, cwd=out, env=env, stdout=log,
@@ -396,16 +558,36 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
 
 
 def play(work: Path, bios: Path, disc: Path, profile: Path, port: int, *,
-         background: bool, diagnostics: bool, fit_to_screen: bool) -> int:
+         background: bool, diagnostics: bool, fit_to_screen: bool, efb_scale: int | None = None,
+         interpolation_fps: int | None = None, netplay: list[str] | None = None) -> int:
     profile.mkdir(parents=True, exist_ok=True)
     session = f"play-{uuid4().hex}"
     try:
-        with lock_profile(profile):
+        # Keep the lock until the runtime has flushed its shared SRAM and card.
+        with lock_file(profile / "game.lock", "This Echoes profile is already in use."):
             receipt = json.loads((work / "echoes-build.json").read_text(encoding="utf-8"))
+            if interpolation_fps is None:
+                interpolation_fps = 0
+                if os.name == "nt" and receipt.get("runtime") == "recompcore":
+                    host = json.loads(Path(receipt["native_host"]).read_text(encoding="utf-8"))
+                    if host.get("configuration", {}).get("scanout_interpolation"):
+                        interpolation_fps = 60
+            elif interpolation_fps == 30:
+                interpolation_fps = 0
+            if efb_scale is not None and (efb_scale < 1 or not receipt.get("efb_supersampling") or
+                                          receipt.get("runtime") != "recompcore"):
+                raise ValueError("Choose a positive EFB scale with a supersampling-capable RecompCore build.")
+            if interpolation_fps and not 31 <= interpolation_fps <= 360:
+                raise ValueError("Choose 30 for native presentation or an interpolation target from 31 to 360 fps.")
+            if interpolation_fps and receipt.get("runtime") != "recompcore":
+                raise ValueError("Frame interpolation requires a compatible Windows GX build.")
+            if netplay and receipt.get("runtime") != "recompcore":
+                raise ValueError("Recomp Net requires the function-native Echoes runtime.")
             if receipt.get("runtime") == "recompcore":
                 code = play_recompcore(work, receipt, bios, disc, profile, session, port,
                                        background=background, diagnostics=diagnostics,
-                                       fit_to_screen=fit_to_screen)
+                                       fit_to_screen=fit_to_screen, efb_scale=efb_scale,
+                                       interpolation_fps=interpolation_fps, netplay=netplay)
             else:
                 code = run(work, bios, disc, session, port, 0, profile=profile,
                            background=background, diagnostics=diagnostics)
@@ -417,12 +599,57 @@ def play(work: Path, bios: Path, disc: Path, profile: Path, port: int, *,
         return 1
 
 
+def prepare_math_shard(dol: Path, source: Path, output: Path, *, skinning: bool = False) -> None:
+    """Bind title and SDK geometry routines present in a G2ME01 rev 0 shard."""
+    from common import digest
+
+    if digest(dol) != PROFILE["dol_sha256"]:
+        raise ValueError("Native title bindings require the original G2ME01 rev 0 DOL")
+    text = source.read_text(encoding="utf-8")
+    header = '#include "../generated.h"'
+    entries = {
+        "802F84C0": ("frustum", "echoes_test_planes(ctx, false)"),
+        "80302498": ("frustum", "echoes_test_planes(ctx, true)"),
+        "802C8E30": ("transform", "echoes_multiply_transforms(ctx, false)"),
+        "8036D400": ("transform", "echoes_multiply_transforms(ctx, true)"),
+        "802BC4F0": ("surface", "echoes_submit_current_surface(ctx)"),
+    }
+    if skinning:
+        entries = {"80310118": ("skinning", "echoes_build_model_skin(ctx)")}
+    matches = [(f"label_{pc}:\n", helper, call) for pc, (helper, call) in entries.items()
+               if f"label_{pc}:\n" in text]
+    if source.resolve() == output.resolve() or not matches or text.count(header) != 1:
+        raise ValueError("Expected a separate output and a matching RecompCore shard")
+    if any(text.count(entry) != 1 or call in text for entry, _, call in matches):
+        raise ValueError("Expected unmodified native entries")
+    helpers = sorted({helper for _, helper, _ in matches})
+    includes = [(ROOT / "runtime" / f"recompcore_{helper}.inc").read_text(encoding="utf-8")
+                for helper in helpers]
+    text = text.replace(header, "\n".join([header, *includes]))
+    for entry, _, call in matches:
+        text = text.replace(entry, entry + f"    if ({call}) return;\n")
+    with output.open("x", encoding="utf-8", newline="\n") as stream:
+        stream.write(text)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
+    shard = subparsers.add_parser("prepare-geometry-shard", aliases=["prepare-math-shard"],
+                                  help="Bind native geometry routines in a RecompCore module build.")
+    shard.add_argument("--dol", type=Path, required=True)
+    shard.add_argument("--source", type=Path, required=True)
+    shard.add_argument("--output", type=Path, required=True)
+    shard.add_argument("--skinning", action="store_true",
+                       help="Build the experimental model-space skinning provider in its matching shard.")
     prep = subparsers.add_parser("prepare")
     prep.add_argument("--disc", type=Path, required=True)
     prep.add_argument("--work-root", type=Path, required=True)
+    function_native = subparsers.add_parser("prepare-function-native",
+                                           help="Generate the host-function DOL and REL manifest.")
+    function_native.add_argument("--work-root", type=Path, required=True)
+    function_native.add_argument("--compiler", type=Path, required=True)
+    function_native.add_argument("--annotations", type=Path, required=True)
     prep.add_argument("--rels", action="store_true", help="Extract verified relocatable modules.")
     producer = subparsers.add_parser("build")
     producer.add_argument("--work-root", type=Path, required=True)
@@ -458,10 +685,24 @@ def main() -> None:
     player.add_argument("--background", action="store_true", help="Hide and mute unattended QA.")
     player.add_argument("--no-diagnostics", action="store_true")
     player.add_argument("--no-fit-to-screen", action="store_true")
+    player.add_argument("--efb-scale", type=int, help="Render at an integer multiple of the original EFB dimensions.")
+    player.add_argument("--netplay", nargs=6,
+                        metavar=("SESSION", "SEAT", "DELAY", "PORTS", "BIND", "PEER"),
+                        help="Play a negotiated Recomp Net session with isolated console settings.")
+    interpolation = player.add_mutually_exclusive_group()
+    interpolation.add_argument("--interpolate", action="store_const", const=60,
+                               dest="interpolation_fps", help="Enable the 60 fps interpolation preset.")
+    interpolation.add_argument("--interpolation-fps", type=int, dest="interpolation_fps",
+                               help="Use 30 for native presentation or 31 to 360 fps for interpolation (default: 60 on compatible Windows builds).")
     args = parser.parse_args()
+    if args.command in ("prepare-geometry-shard", "prepare-math-shard"):
+        prepare_math_shard(args.dol, args.source, args.output, skinning=args.skinning)
+        return
     work = args.work_root.resolve()
     if args.command == "prepare":
         print(prepare(args.disc.resolve(), work, include_rels=args.rels))
+    elif args.command == "prepare-function-native":
+        print(prepare_function_native(work, args.compiler.resolve(), args.annotations.resolve()))
     elif args.command == "build":
         if args.jobs < 1:
             parser.error("--jobs must be positive")
@@ -482,7 +723,8 @@ def main() -> None:
         raise SystemExit(play(work, args.bios.resolve(), args.disc.resolve(), args.profile.resolve(),
                               args.port, background=args.background,
                               diagnostics=not args.no_diagnostics,
-                              fit_to_screen=not args.no_fit_to_screen))
+                               fit_to_screen=not args.no_fit_to_screen, efb_scale=args.efb_scale,
+                               interpolation_fps=args.interpolation_fps, netplay=args.netplay))
 
 
 if __name__ == "__main__":
