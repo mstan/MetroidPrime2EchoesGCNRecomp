@@ -16,14 +16,57 @@
   "display_pixel_aspect_address": "0x80418AF8",
   "adaptive_camera_frustum": {
     "constructor": "0x80302518",
-    "render_returns": ["0x80039110", "0x8003B17C", "0x8003B3B4"]
+    "world_projection_return": "0x8003B17C",
+    "render_returns": ["0x80039110", "0x8003B17C", "0x8003B3B4", "0x801E4D7C"]
   },
-  "netplay_draw_gui": "0x8001EB88",
+  "adaptive_split_gui": {
+    "scoreboard_projection": true,
+    "camera_draw": "0x8027485C",
+    "perspective": "0x802C235C",
+    "orthographic": "0x802C2420",
+    "viewport": "0x803B9FE8"
+  },
+  "adaptive_front_end": {
+    "perspective": "0x802C235C",
+    "scene_camera_return": "0x8026EC44",
+    "front_end_active": "0x804191E0"
+  },
+  "hud_anchors": {
+    "frame_draw": "80275B28",
+    "samus_hud": "80062270",
+    "position_matrix": "8036C6C8",
+    "world_draw": "80039248",
+    "view_cannon": "80011010"
+  },
+  "netplay_draw_world": "0x8001ECDC",
   "netplay_draw_scoreboard": "0x802226F0",
+  "keyboard_mouse": {
+    "turn": "80187E74",
+    "strafe": "801880CC",
+    "free_look": "800129C8",
+    "aim_entry": "80012A18",
+    "aim_exit": "80012C48",
+    "first_person_camera": "801AEE14",
+    "visor_update": "800174F4",
+    "visor_cycle_entry": "80017698",
+    "visor_next_return": "800176AC",
+    "visor_previous_return": "8001770C"
+  },
   "multiplayer_arena_unlock": {
     "module": "ScriptGui",
     "module_id": 60,
     "map_lock_test": "0x2AC4"
+  },
+  "hide_single_player": {
+    "module": "ScriptFrontEndDataNetwork",
+    "module_id": 59,
+    "build_network": "0x5578",
+    "child_loop": "0x5644",
+    "child_next": "0x56A4",
+    "root_editor_id": "0x5",
+    "single_player_editor_id": "0x1",
+    "text_renderer": "802004C0",
+    "label_editor_id": "0x10"
   },
   "function_native": {
     "replay_pad_read": "0x8037748C",
@@ -34,6 +77,21 @@
     "clock_digest": "0x91E6B5DC6F78B19B",
     "thread_save": "0x80375764",
     "thread_rfi": "0x8036F924"
+  },
+  "native_thp_video": {
+    "call": "0x80318AB0",
+    "decoder": "0x80379C1C",
+    "length_address_gpr": 27
+  },
+  "native_frame_wait": {
+    "caller": "0x802C1658",
+    "call": "0x802C16AC",
+    "callee": "0x803758BC",
+    "pending": "0x8041999C",
+    "aborted": "0x80419928",
+    "run_queue": "0x8041A010",
+    "start_low_register": 26,
+    "start_high_register": 27
   },
   "annotation_repository": "https://github.com/Phononenom/echoes",
   "annotation_commit": "d385ffc3b75768fb09d787281bd14677e544e4a5",

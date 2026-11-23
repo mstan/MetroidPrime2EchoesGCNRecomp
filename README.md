@@ -21,18 +21,73 @@ cmake --build build/launcher --config Release --parallel 2
 Open **Metroid Prime 2 Echoes.exe** from the launcher build directory. Choose the
 original USA revision 0 disc image and the verified GameCube `ipl.bin`. Keep
 `dsp_rom.bin` and `dsp_coef.bin` beside the IPL. The launcher remembers the paths
-and keeps the GameCube memory card and SRAM in the title's player profile.
+and keeps GameCube memory cards and SRAM in the title's player profile.
+The dashboard starts with a blank 251-block card in each slot on a fresh
+profile. Use **New** to make another blank card, or **Import** to copy a
+`.raw` or `.gcp` card image into the profile. Importing a `.gci` save creates
+a card containing that save. The enabled slots are attached when you choose
+**Play**. Recomp Net peers start with a common clean game state.
 The **Controllers** page on builds with controller profiles assigns a keyboard
 or gamepad to each port. Choose a port to change its bindings or restore its
 defaults. Port 1 starts on keyboard. The launcher saves assignments and bindings
 in `controllers.cfg` in the same profile.
 **Gameplay Diagnostics** on the Mods page is enabled by default. Discovery
 builds save a per-session CPU fallback manifest. RecompCore builds record frame
-times and capture unresolved native dispatches.
+times and capture unresolved native dispatches. In supported delay-sync
+Recomp Net builds, this mod also saves `netplay-inputs.bin` with the inputs
+admitted for all seats. Keep the accompanying `session.json` for the exact
+build, disc and firmware identities. Turning the mod off stops new recordings.
+
+To replay a recording, use the same `tools/echoes.py play` build, disc, and seat
+map with `--netplay-play-input PATH`. Choose the seat to view with the existing
+`--netplay SESSION SEAT DELAY PORTS BIND PEER` arguments. Playback is local
+and consumes the recorded inputs through the ordinary game input boundary.
+Add `--netplay-blank-card-a` when replaying a recording made with Play Echoes
+Netplay Test to reproduce its formatted volatile memory card.
+
+### Keyboard and mouse
+
+The **Mouse + Keyboard** mod is on by default for the keyboard-assigned player.
+Open **Mods → Mouse + Keyboard** to rebind actions, set mouse sensitivity, or
+invert vertical aim. Press **Esc** during gameplay to adjust aim sensitivity
+immediately. Both settings screens use the same player profile. In netplay,
+the match keeps running while the settings menu has your input.
+
+| Action | Default |
+| --- | --- |
+| Move and strafe | W, A, S, D |
+| Aim | Mouse movement |
+| Capture the mouse | Left click in gameplay |
+| Open or close aim settings | Esc |
+| Fire beam or lay a Morph Ball bomb | Left click |
+| Fire a missile | Right click in first person |
+| Jump | Space |
+| Enter or exit Morph Ball | Ctrl |
+| Charge Boost Ball | Hold Shift, then release to boost |
+| Hold Spider Ball | Hold right click in Morph Ball |
+| Lay a Power Bomb | E in Morph Ball |
+| Lock on, scan, or grapple | Shift in first person |
+| Select Power, Dark, Light, or Annihilator Beam | 1, 2, 3, 4 |
+| Previous or next unlocked visor | Mouse 4 or Mouse 5 (Q or R also works) |
+| Open the map | Tab |
+| Pause | Enter |
+| Navigate game menus | W, A, S, D |
+| Confirm the highlighted menu item | Space or left click |
+| Go back in game menus | Backspace or right click |
 
 ### RecompCore development launcher
 
 Use a separate `ECHOES_WORK_ROOT` for a RecompCore host with `--play` support.
+Staged runtimes can include `initial_pipeline_cache.db` next to the native
+executable. On first use, Play copies it into a cache directory for that seed
+in the current profile. Subsequent sessions reuse and extend that cache.
+
+The Windows HLE runtime ZIP in Releases updates an existing launcher work
+directory. Extract it to a permanent location and run its
+`Install-EchoesRuntime.ps1 -WorkRoot PATH`. Continue to use the launcher and
+your verified original disc and BIOS. The work directory needs its existing
+locally built BIOS-only HLE module or an explicit `-BiosModuleReceipt PATH`.
+
 Place its original firmware receipt at `reference/ipl.json` and save the
 following as `echoes-build.json`, with absolute paths to the build receipts.
 
@@ -52,10 +107,12 @@ startup. The launcher uses its standard controller settings and memory card.
 For the function-native host, prepare the disc with `--rels` and run
 `python tools/echoes.py prepare-function-native --work-root WORK --compiler COMPILER --annotations CHECKOUT`.
 Pass the returned manifest to `gcnllr/tools/recompcore_build.py` with
-`--function-native-sources`. Use the resulting `native_host` on its own in
-the title build receipt. The Echoes 2× HLE combination uses
-`--function-stack-spans --sdk lle --memory-cache visible --gx-copies gpu-owned
---gx-frame-packets --gx-one-copy --persistent-geometry --service-stack native-memory`.
+`--function-native-sources`. For the 2× HLE configuration use
+`--function-stack-spans --sdk hle --dsp hle --firmware-cpu module
+--memory-cache visible --gx-copies gpu-owned --gx-frame-packets --gx-one-copy
+--persistent-geometry --service-stack native-memory`. Set `native_host` to
+the host build receipt and `native_module` to the BIOS-only module receipt
+built from your verified IPL.
 
 For a host with integer EFB scaling, add `"efb_supersampling": true` to
 `echoes-build.json` before building the launcher. Enable **2× supersampling**
@@ -89,6 +146,23 @@ prepared geometry. Each supported display list owns its vertex data, triangle
 indices and vertex-array extents. GPU uploads can serve multiple views in one
 frame packet. A RAM rewrite or a changed vertex layout triggers recompilation.
 Stateful display lists use the GX command processor.
+
+### Multiplayer effect catalog
+
+To index multiplayer effects from the original disc for prewarming and QA,
+run this developer tool in an environment with its optional parser installed.
+
+```powershell
+python -m pip install retro-data-structures==0.44.0
+python tools/scan_multiplayer_effects.py --disc $disc --output $work/multiplayer-effects.json
+```
+
+The catalog records archive locations, particle properties, model material
+variants, static resource dependencies, and pickup, spawn and Randomizer
+routes for all six arenas. It reads the ISO directly and writes metadata only.
+Keep the catalog in the work directory. For a host pipeline seed, validate
+the runtime graphics state used by each effect, including variants selected
+by the current visor and viewport.
 
 ## Build the game runtime
 
@@ -146,10 +220,17 @@ the same synchronized match. The launcher requires matching builds and the
 verified disc. Network play boots with isolated console settings and no
 memory card attached.
 
-During a match each peer sees its own view at the original split-screen
-aspect ratio, with a copy of the shared timer and scores. Two-player views
-are wide and may appear letterboxed. Menus, full-screen cinematics and
-results use the original shared view.
+For a clean-boot LAN playtest, pass `--netplay-blank-card-a` to every
+function-native lockstep peer. This mounts a freshly formatted, 251-block Slot A in
+each peer's memory for the session. The card mode is checked during startup.
+
+During a match each peer sees its own camera with a proportional HUD. The
+shared timer appears beneath the center of the health bar. Player 1 and
+Player 2 scores stack to its left. Player 3 and Player 4 scores stack to its
+right. In **Mods → Widescreen**, set
+**Independent multiplayer aspect** to 4:3, 16:9, 21:9, or 32:9. The default is
+16:9. Choose the aspect separately on each PC. Menus, full-screen cinematics
+and results use the shared view.
 
 The function-native title enables all six maps in the multiplayer selector
 by default, including Pipeline and Spires. This hidden mod applies only

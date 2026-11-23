@@ -58,15 +58,14 @@ inline void draw_gamecube_background(ImDrawList* draw, ImVec2 origin, ImVec2 siz
     draw->AddRectFilledMultiColor(origin, corner, IM_COL32(13, 10, 29, 255),
         IM_COL32(28, 18, 56, 255), IM_COL32(17, 12, 37, 255), IM_COL32(9, 7, 20, 255));
 
-    const float scale = std::min(size.x, size.y);
-    const ImVec2 anchor(origin.x + size.x * .65f, origin.y + size.y * .49f);
+    const float radius = std::min(size.y * .42f, .70f * std::max(size.x * .40f, size.y * .46f));
+    const ImVec2 anchor(origin.x + size.x * .50f, origin.y + size.y * .50f);
     for (int ring = 1; ring <= 16; ++ring) {
-        const float radius = scale * (.08f + ring * .019f);
-        draw->AddCircleFilled(anchor, radius, IM_COL32(84, 64, 166, 4), 64);
+        const float glow_radius = radius * (.30f + ring * .064f);
+        draw->AddCircleFilled(anchor, glow_radius, IM_COL32(84, 64, 166, 4), 64);
     }
 
-    const float radius = scale * .236f;
-    const float bob = scale * .017f * static_cast<float>(std::sin(time * .90));
+    const float bob = size.y * .017f * static_cast<float>(std::sin(time * .90));
     const ImVec2 center(anchor.x, anchor.y + bob);
     const ImVec2 back(center.x + radius * .053f, center.y - radius * .069f);
     const Outline rear = face(back, radius, 0);

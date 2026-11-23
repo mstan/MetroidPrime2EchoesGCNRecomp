@@ -23,6 +23,7 @@ else()
 endif()
 
 set(ECHOES_SCANOUT_INTERPOLATION 0)
+set(ECHOES_KEYBOARD_MOUSE 0)
 set(ECHOES_NETPLAY 0)
 string(JSON ECHOES_NATIVE_HOST ERROR_VARIABLE host_error GET "${runner}" native_host)
 if(NOT host_error AND EXISTS "${ECHOES_NATIVE_HOST}")
@@ -31,6 +32,11 @@ if(NOT host_error AND EXISTS "${ECHOES_NATIVE_HOST}")
         GET "${native_host}" configuration scanout_interpolation)
     if(WIN32 AND NOT interpolation_error AND interpolation)
         set(ECHOES_SCANOUT_INTERPOLATION 1)
+    endif()
+    string(JSON keyboard_mouse ERROR_VARIABLE keyboard_mouse_error
+        GET "${native_host}" configuration keyboard_mouse)
+    if(ECHOES_CONTROLLER_PROFILES AND NOT keyboard_mouse_error AND keyboard_mouse)
+        set(ECHOES_KEYBOARD_MOUSE 1)
     endif()
     string(JSON netplay ERROR_VARIABLE netplay_error GET "${native_host}" configuration netplay)
     if(NOT netplay_error AND netplay)
@@ -64,10 +70,11 @@ string(JSON ECHOES_DSP_ROM_SHA256 GET "${firmware}" identity firmware "dsp_rom.b
 string(JSON ECHOES_DSP_COEF_SHA256 GET "${firmware}" identity firmware "dsp_coef.bin")
 configure_file(launcher/build_config.h.in build_config.h @ONLY)
 
-add_executable(echoes_launcher launcher/main.cpp)
+add_executable(echoes_launcher launcher/main.cpp launcher/gamecube_memory_cards.cpp)
 set_target_properties(echoes_launcher PROPERTIES OUTPUT_NAME "Metroid Prime 2 Echoes")
 target_include_directories(echoes_launcher PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_include_directories(echoes_launcher PRIVATE
+    gcnllr/include
     gcnllr/third_party/lle/runtime/native/gx
     gcnllr/third_party/lle/runtime/include)
 target_link_libraries(echoes_launcher PRIVATE SDL3::SDL3)
@@ -80,7 +87,8 @@ if(WIN32 AND CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
         target_link_options(echoes_launcher PRIVATE "LINKER:/MANIFESTUAC:NO")
     endif()
 endif()
-recomp_target_launcher_ui(echoes_launcher CONSOLE gamecube)
+recomp_target_launcher_ui(echoes_launcher CONSOLE gamecube
+    BOXART "${CMAKE_CURRENT_SOURCE_DIR}/launcher/boxart.tga")
 if(ECHOES_NETPLAY)
     include(gcnllr/cmake/RecompNet.cmake)
     gcnllr_add_recomp_net()

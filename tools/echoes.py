@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -186,20 +187,79 @@ def enable_default_multiplayer_arenas(rel: Path, output: Path, binding: dict) ->
     shard.write_text(source.replace(marker, marker + mod), encoding="utf-8")
 
 
+def hide_single_player_node(output: Path, binding: dict) -> None:
+    catalog = (output / "native_rel_catalog.c").read_text(encoding="utf-8")
+    base = re.search(rf'\.module_id={binding["module_id"]}u,\.section=1u,\.canonical=0x([0-9A-F]+)u', catalog)
+    if not base:
+        raise ValueError("The Echoes front-end data network is missing")
+    def pc(key):
+        return f"{int(base[1], 16) + int(binding[key], 0):08X}"
+
+    entry = f"void dr_native_{pc('build_network')}(DrNativeCpu* cpu, u8* mem) {{\n"
+    branch = (
+        "    if (dr_native_cond(cr, &ctr, 12, 2)) {\n"
+        f"    goto loc_{pc('child_next')};\n"
+        "    }\n"
+    )
+    for shard in output.glob("native_rel_[0-9]*.c"):
+        source = shard.read_text(encoding="utf-8")
+        head, found, rest = source.partition(entry)
+        if not found:
+            continue
+        body, end, tail = rest.partition("\n}\n")
+        if not end or body.count(branch) != 1 or f"loc_{pc('child_loop')}: ;" not in body:
+            raise ValueError("The Echoes front-end child loop changed during generation")
+        # Skip the authored Single Player child while constructing the root.
+        # The original menu owns selection, layout, and all remaining nodes.
+        body = body.replace(branch, branch +
+            "    if (dr_native_echoes_hide_single_player() &&\n"
+            f"        dr_native_memory_read(cpu,mem,r[26]+12u,4,true,work) == {binding['root_editor_id']}u &&\n"
+            f"        dr_native_memory_read(cpu,mem,r[3]+12u,4,true,work) == {binding['single_player_editor_id']}u)\n"
+            f"        goto loc_{pc('child_next')};\n")
+        shard.write_text(head + entry + "    extern bool dr_native_echoes_hide_single_player(void);\n" +
+                         body + end + tail, encoding="utf-8")
+        return
+    raise ValueError("The generated Echoes front-end root builder is missing")
+
+
+def hide_single_player_label(output: Path, binding: dict, active: str) -> None:
+    entry = f"void dr_native_{binding['text_renderer']}(DrNativeCpu* cpu, u8* mem) {{\n"
+    for shard in output.glob("native_[0-9]*.c"):
+        source = shard.read_text(encoding="utf-8")
+        if entry not in source:
+            continue
+        body = (
+            "    extern bool dr_native_echoes_hide_single_player(void);\n"
+            f"    if (dr_native_memory_read(cpu,mem,{active}u,1,true,cpu->work) &&\n"
+            f"        dr_native_memory_read(cpu,mem,cpu->gpr[3]+12u,4,true,cpu->work) == {binding['label_editor_id']}u &&\n"
+            "        dr_native_memory_read(cpu,mem,cpu->gpr[3]+4u,4,true,cpu->work) == 0 &&\n"
+            "        dr_native_echoes_hide_single_player()) return;\n"
+        )
+        shard.write_text(source.replace(entry, entry + body), encoding="utf-8")
+        return
+    raise ValueError("The generated Echoes label renderer is missing")
+
+
 def match_adaptive_camera_frustum(output: Path, binding: dict, pixel_aspect: str) -> Path:
     constructor = f'{int(binding["constructor"], 0):08X}'
     entry = f"void dr_native_{constructor}(DrNativeCpu* cpu, u8* mem) {{\n"
     angle = "    f[25].lane[1] = f[25].lane[0] = (f32)(f[25].lane[0] * f[26].lane[0]);\n"
     callers = " ||\n        ".join(
         f"visibility_caller == {address}u" for address in binding["render_returns"])
+    world_projection_return = binding["world_projection_return"]
     # The retail constructor multiplies the half-angle by the aspect before
     # taking its tangent. At wide split-screen aspects that can cross pi/2
     # and invert the sides. Use the same near-plane width as the projection.
     correction = (
-        f"    if (({callers}) &&\n"
-        f"        dr_native_memory_read(cpu,mem,{pixel_aspect}u,4,true,work) != 0x3F800000u) {{\n"
-        "        f[25].lane[1] = f[25].lane[0] =\n"
-        "            atan2f((f32)(f[1].lane[0] * f[26].lane[0]), (f32)f[27].lane[0]);\n"
+        f"    const bool render_frustum = {callers};\n"
+        "    const float peer_aspect = render_frustum ? dr_native_echoes_netplay_aspect(cpu,mem,work) : 0.f;\n"
+        "    if (peer_aspect > 0.f || (render_frustum &&\n"
+        f"        dr_native_memory_read(cpu,mem,{pixel_aspect}u,4,true,work) != 0x3F800000u)) {{\n"
+        "        const float frustum_aspect = peer_aspect > 0.f ? peer_aspect : (float)f[26].lane[0];\n"
+        "        float half_angle = atan2f((f32)(f[1].lane[0] * frustum_aspect), (f32)f[27].lane[0]);\n"
+        f"        if (peer_aspect > 0.f && visibility_caller == {world_projection_return}u)\n"
+        "            half_angle = fmaxf(half_angle, dr_native_echoes_world_projection_half_angle(cpu,mem,work));\n"
+        "        f[25].lane[1] = f[25].lane[0] = half_angle;\n"
         "    } else {\n"
         f"{angle}"
         "    }\n"
@@ -216,12 +276,343 @@ def match_adaptive_camera_frustum(output: Path, binding: dict, pixel_aspect: str
     body, end, tail = rest.partition("\n}\n")
     if not end or body.count(angle) != 1:
         raise ValueError("The Echoes frustum constructor changed during code generation")
-    body = "    const u32 visibility_caller = cpu->lr;\n" + body.replace(angle, correction)
+    body = ("    const u32 visibility_caller = cpu->lr;\n"
+            "    extern float dr_native_echoes_netplay_aspect(DrNativeCpu*,u8*,u64);\n"
+            "    extern float dr_native_echoes_world_projection_half_angle(DrNativeCpu*,u8*,u64);\n"
+            + body.replace(angle, correction))
     shard.write_text("#include <math.h>\n" + head + entry + body + end + tail, encoding="utf-8")
     return shard
 
 
-def prepare_function_native(work: Path, compiler: Path, annotations: Path) -> Path:
+def fit_netplay_world(output: Path) -> None:
+    # Keep the original player's camera and authored vertical FOV. Convert
+    # the projection to the physical aspect of the peer's presented viewport,
+    # retaining the original viewport and scissor for EFB effects.
+    sites = {
+        "8003AEC0": "8003B15C",  # CStateManager::SetupViewForDraw
+        "80039074": "80039188",  # CStateManager::ResetViewAfterDraw
+        "800ABE24": "800ABF8C",  # COrbitPointMarker::Draw
+        "800AC744": "800AC854",  # CTargetingManager::Draw
+    }
+    for shard in output.glob("native_[0-9]*.c"):
+        source = shard.read_text(encoding="utf-8")
+        modified = False
+        for address, call in tuple(sites.items()):
+            entry = f"void dr_native_{address}(DrNativeCpu* cpu, u8* mem) {{\n"
+            head, found, rest = source.partition(entry)
+            if not found:
+                continue
+            body, end, tail = rest.partition("\n}\n")
+            boundary = f"    lr = DR_NATIVE_GUEST_PC(0x{call}u);\n"
+            if not end or body.count(boundary) != 1:
+                raise ValueError("The Echoes world projection changed during code generation")
+            body = body.replace(boundary,
+                "    f[2].lane[0] *= dr_native_echoes_netplay_projection_scale(cpu,mem,work);\n" + boundary)
+            source = head + entry + (
+                "    extern float dr_native_echoes_netplay_projection_scale(DrNativeCpu*,u8*,u64);\n"
+            ) + body + end + tail
+            del sites[address]
+            modified = True
+        if modified:
+            shard.write_text(source, encoding="utf-8")
+        if not sites:
+            return
+    raise ValueError("The generated Echoes world projection sites are missing")
+
+
+def match_adaptive_split_gui(output: Path, binding: dict, pixel_aspect: str) -> None:
+    address = int(binding["camera_draw"], 0)
+    entry = f"void dr_native_{address:08X}(DrNativeCpu* cpu, u8* mem) {{\n"
+    viewport = int(binding["viewport"], 0)
+    scoreboard_scope = (
+        "    extern bool dr_native_scoreboard_draw(const DrNativeCpu*);\n"
+        "    extern float dr_native_netplay_intro_aspect(const DrNativeCpu*);\n"
+    ) if binding["scoreboard_projection"] else ""
+    scoreboard = " || (gui_width == 640u && gui_height == 448u && dr_native_scoreboard_draw(cpu))" if scoreboard_scope else ""
+    intro_aspect = (
+        "        const f32 intro_aspect = gui_height == 448u\n"
+        "            ? dr_native_netplay_intro_aspect(cpu) * (9.f / 16.f) : 0.f;\n"
+    ) if scoreboard_scope else ""
+    aspect_choice = "intro_aspect > 0.f ? intro_aspect : " if scoreboard_scope else ""
+    split_camera = (
+        scoreboard_scope +
+        f"    const u32 gui_width = dr_native_memory_read(cpu,mem,0x{viewport + 8:08X}u,4,true,work);\n"
+        f"    const u32 gui_height = dr_native_memory_read(cpu,mem,0x{viewport + 12:08X}u,4,true,work);\n"
+        f"    if (((gui_width == 320u || gui_width == 640u) && gui_height == 224u){scoreboard}) {{\n"
+        + intro_aspect +
+        f"        const f32 gui_aspect = {aspect_choice}dr_native_float32(\n"
+        f"            dr_native_memory_read(cpu,mem,{pixel_aspect}u,4,true,work));\n"
+        "        if (isfinite(gui_aspect) && gui_aspect > 0.f && gui_aspect != 1.f) {\n"
+    )
+    # Expand the GUI projection around the active player's viewport center.
+    # The ordinary window-sized GUI and fullscreen filters use other paths.
+    projections = {
+        "perspective": "            f[2].lane[1] = f[2].lane[0] = (f32)(f[2].lane[0] * gui_aspect);\n",
+        "orthographic": (
+            "            const f32 margin = (f32)((f[2].lane[0] - f[1].lane[0]) * (gui_aspect - 1.f) * .5f);\n"
+            "            f[1].lane[1] = f[1].lane[0] = (f32)(f[1].lane[0] - margin);\n"
+            "            f[2].lane[1] = f[2].lane[0] = (f32)(f[2].lane[0] + margin);\n"
+        ),
+    }
+    for shard in output.glob("native_[0-9]*.c"):
+        source = shard.read_text(encoding="utf-8")
+        head, matched, rest = source.partition(entry)
+        if not matched:
+            continue
+        body, end, tail = rest.partition("\n}\n")
+        if not end or entry in rest:
+            raise ValueError("Expected one verified Echoes GUI camera")
+        for projection, adjustment in projections.items():
+            target = int(binding[projection], 0)
+            call = f"    {{ extern void dr_native_{target:08X}(DrNativeCpu*, u8*);\n"
+            if body.count(call) != 1:
+                raise ValueError(f"The Echoes GUI {projection} camera changed during code generation")
+            body = body.replace(call, "    {\n" + split_camera + adjustment + "        }\n    }\n    }\n" + call)
+        shard.write_text("#include <math.h>\n" + head + entry + body + end + tail, encoding="utf-8")
+        return
+    raise ValueError("The generated Echoes GUI camera is missing")
+
+
+def fit_front_end_camera(output: Path, binding: dict, pixel_aspect: str) -> None:
+    address = int(binding["perspective"], 0)
+    entry = f"void dr_native_{address:08X}(DrNativeCpu* cpu, u8* mem) {{\n"
+    tangent = "    f[4].lane[1] = f[4].lane[0] = (f32)(f[1].lane[0]);\n"
+    for shard in output.glob("native_[0-9]*.c"):
+        source = shard.read_text(encoding="utf-8")
+        head, found, rest = source.partition(entry)
+        if not found:
+            continue
+        body, end, tail = rest.partition("\n}\n")
+        if not end or body.count(tangent) != 1:
+            raise ValueError("The Echoes front-end perspective changed during code generation")
+        # Scripted menu widgets use the scene camera. Its horizontal FOV
+        # stays fixed as the display widens, which crops the top and bottom.
+        # Expand the perspective safe area relative to the authored 4:3 view
+        # while leaving the separately drawn background layers alone.
+        body = (
+            f"    const bool front_end_camera = cpu->lr == {binding['scene_camera_return']}u;\n"
+            + body.replace(tangent, tangent +
+                f"    if (front_end_camera && dr_native_memory_read(cpu,mem,{binding['front_end_active']}u,1,true,work)) {{\n"
+                f"        const f32 aspect = dr_native_float32(dr_native_memory_read(cpu,mem,{pixel_aspect}u,4,true,work));\n"
+                "        if (aspect > 1.f && isfinite(aspect)) {\n"
+                "            const f32 width_ratio = aspect * (15.f / 14.f);\n"
+                "            f[4].lane[1] = f[4].lane[0] = (f32)(f[4].lane[0] * width_ratio);\n"
+                "        }\n"
+                "    }\n")
+        )
+        shard.write_text("#include <math.h>\n" + head + entry + body + end + tail, encoding="utf-8")
+        return
+    raise ValueError("The generated Echoes front-end perspective is missing")
+
+
+def bind_keyboard_mouse(output: Path, binding: dict) -> None:
+    def replace_once(text: str, before: str, after: str) -> str:
+        if text.count(before) != 1:
+            raise ValueError(f"The Echoes keyboard/mouse binding changed at {before!r}")
+        return text.replace(before, after, 1)
+
+    branches = {binding["turn"]: "turn", binding["strafe"]: "strafe",
+                binding["free_look"]: "aim", binding["first_person_camera"]: "camera",
+                binding["visor_update"]: "visor"}
+    for shard in output.glob("native_[0-9]*.c"):
+        source = shard.read_text(encoding="utf-8")
+        modified = False
+        for address, action in list(branches.items()):
+            entry = f"void dr_native_{address}(DrNativeCpu* cpu, u8* mem) {{\n"
+            head, matched, rest = source.partition(entry)
+            if not matched:
+                continue
+            body, end, tail = rest.partition("\n}\n")
+            if not end:
+                raise ValueError(f"Missing Echoes function body for {address}")
+            if action in ("turn", "strafe"):
+                body = (
+                    f"    extern bool dr_native_echoes_mouse_{action}(DrNativeCpu*,u8*,u32,u64);\n"
+                    f"    if (dr_native_echoes_mouse_{action}(cpu,mem,cpu->gpr[3],cpu->work)) return;\n"
+                    + body
+                )
+            elif action == "aim":
+                anchor = f'loc_{binding["aim_entry"]}: ;\n'
+                body = replace_once(body, anchor, anchor +
+                    "    { extern bool dr_native_echoes_mouse_aim(DrNativeCpu*,u8*,u32,u64);\n"
+                    "      if (dr_native_echoes_mouse_aim(cpu,mem,r[31],work)) "
+                    f'goto loc_{binding["aim_exit"]}; }}\n')
+            elif action == "camera":
+                # Only the pitch block uses mouse aim. The other free-look
+                # checks still describe the original pad's animation state.
+                flag_read = ("    { u32 ea = r[30] + 0x000005F1u;\n"
+                             "    u32 value = dr_native_memory_read(cpu,mem,ea,1,true, work);\n"
+                             "    r[0] = value;\n    }\n")
+                anchor = (flag_read +
+                          "    cr = dr_native_compare(cr, xer, 0, r[0] < 0x00000000u, r[0] > 0x00000000u);\n"
+                          "    if (dr_native_cond(cr, &ctr, 12, 2)) {\n    goto loc_801AF0B0;\n")
+                gate = (
+                    "    { extern bool dr_native_echoes_mouse_camera(DrNativeCpu*,u8*,u32,u64);\n"
+                    "      if (!r[0] && dr_native_echoes_mouse_camera(cpu,mem,r[30],work)) r[0] = 1; }\n"
+                )
+                body = replace_once(body, anchor, anchor.replace(flag_read, flag_read + gate))
+            else:
+                body = "    int mouse_visor_step = 0;\n" + body
+                cycle = f'loc_{binding["visor_cycle_entry"]}: ;\n'
+                body = replace_once(body, cycle, cycle +
+                    "    { extern int dr_native_echoes_mouse_visor_cycle(DrNativeCpu*,u8*,u32,u64);\n"
+                    "      mouse_visor_step = dr_native_echoes_mouse_visor_cycle(cpu,mem,r[26],work); }\n")
+                # Reuse the game's own next/previous commands, which check
+                # unlocked visors and run the regular transition.
+                press_call = "    dr_native_80009BF0(cpu, mem); }\n"
+                for direction, compare in (("next", ">"), ("previous", "<")):
+                    anchor = f'    lr = DR_NATIVE_GUEST_PC(0x{binding[f"visor_{direction}_return"]}u);\n'
+                    prefix, found, following = body.partition(anchor)
+                    if not found:
+                        raise ValueError(f"Missing Echoes visor {direction} command")
+                    before, call, after_press = following.partition(press_call)
+                    if not call or "    lr = " in before:
+                        raise ValueError(f"The Echoes visor {direction} command changed")
+                    body = prefix + found + before + (
+                        "    dr_native_80009BF0(cpu, mem);\n"
+                        f"    if (!cpu->resume && mouse_visor_step {compare} 0) cpu->gpr[3] = 1; }}\n"
+                    ) + after_press
+            source = head + entry + body + end + tail
+            modified = True
+            del branches[address]
+        if modified:
+            shard.write_text(source, encoding="utf-8")
+        if not branches:
+            return
+    raise ValueError(f"Missing generated keyboard/mouse functions: {', '.join(branches)}")
+
+
+def bind_hud_anchors(output: Path, binding: dict) -> None:
+    widget_draws = [
+        f"    dr_native_linked(cpu, DR_NATIVE_GUEST_PC(0x{address}u), target)(cpu, mem);\n"
+        for address in ("80275BEC", "80275C54")
+    ]
+    radar_draw = "    dr_native_8012F3C0(cpu, mem); }\n"
+    hud_draw = "    dr_native_80275B28(cpu, mem); }\n"
+    cannon_draw = f"    dr_native_{binding['view_cannon']}(cpu, mem); }}\n"
+    matrix_write = "    { u32 ea = r[4] + 0x00000000u;\n"
+    first_matrix_write = matrix_write + (
+        "    dr_native_quant_store(cpu,mem,DR_NATIVE_GUEST_PC(0x8036C6FCu),ea,"
+        "cpu->gqr[0],0,true, work,f[5]);\n"
+    )
+    second_matrix_write = (
+        "    dr_native_quant_store(cpu,mem,DR_NATIVE_GUEST_PC(0x8036C700u),ea,"
+        "cpu->gqr[0],0,true, work,f[4]);\n"
+    )
+    y_matrix_writes = [
+        f"    dr_native_quant_store(cpu,mem,DR_NATIVE_GUEST_PC(0x{address}u),ea,"
+        f"cpu->gqr[0],0,true, work,f[{reg}]);\n"
+        for address, reg in (("8036C704", 3), ("8036C708", 2))
+    ]
+    functions = {
+        binding["world_draw"]: (
+            "    extern bool dr_native_echoes_begin_view_cannon(DrNativeCpu*,u8*,u64);\n"
+            "    extern bool dr_native_netplay_view_framing(DrNativeCpu*,float,float,float);\n",
+            [(cannon_draw,
+              "    const bool framed_cannon = dr_native_echoes_begin_view_cannon(cpu,mem,work);\n"
+              + cannon_draw.replace(" }\n", "\n") +
+              "    if (framed_cannon) dr_native_netplay_view_framing(cpu,1.f,0.f,0.f); }\n")],
+        ),
+        binding["frame_draw"]: (
+            "    const bool is_samus_hud = cpu->lr == DR_NATIVE_GUEST_PC(0x8006256Cu);\n"
+            "    extern float dr_native_netplay_scoreboard_aspect(const DrNativeCpu*,bool*);\n"
+            "    const bool is_scoreboard = cpu->lr == DR_NATIVE_GUEST_PC(0x80222714u) &&\n"
+            "        dr_native_netplay_scoreboard_aspect(cpu,0) > 0.f;\n"
+            "    const bool place_widgets = is_samus_hud || is_scoreboard;\n"
+            "    extern u32 dr_native_echoes_hud_widget_anchor(DrNativeCpu*,u8*,u32,u32,u64,bool);\n"
+            "    extern u32 dr_native_echoes_hud_draw_anchor(DrNativeCpu*,u32);\n",
+            [(widget_draw,
+              "    u32 previous_hud_anchor = 0;\n"
+              "    if (place_widgets) previous_hud_anchor = dr_native_echoes_hud_draw_anchor(cpu,\n"
+              "        dr_native_echoes_hud_widget_anchor(cpu,mem,r[28],r[30],work,is_scoreboard));\n"
+              + widget_draw +
+              "    if (place_widgets) dr_native_echoes_hud_draw_anchor(cpu,previous_hud_anchor);\n")
+             for widget_draw in widget_draws],
+        ),
+        binding["samus_hud"]: (
+            "    extern u32 dr_native_echoes_hud_set_anchor(u32);\n"
+            "    extern u32 dr_native_echoes_hud_radar_anchor(void);\n"
+            "    extern bool dr_native_echoes_hud_enter_frame(DrNativeCpu*,u8*,u32,u32,u64);\n"
+            "    extern bool dr_native_echoes_hud_set_morph_ball(bool);\n",
+            [(radar_draw,
+              "    const u32 previous_hud_anchor = dr_native_echoes_hud_set_anchor(\n"
+              "        dr_native_echoes_hud_radar_anchor());\n"
+              "    dr_native_8012F3C0(cpu, mem);\n"
+              "    dr_native_echoes_hud_set_anchor(previous_hud_anchor); }\n"),
+             (hud_draw,
+              "    const bool previous_morph_ball = dr_native_echoes_hud_enter_frame(cpu,mem,r[27],r[28],work);\n"
+              "    dr_native_80275B28(cpu, mem);\n"
+              "    dr_native_echoes_hud_set_morph_ball(previous_morph_ball); }\n")],
+        ),
+        binding["position_matrix"]: (
+            "    extern void dr_native_echoes_hud_position(DrNativeCpu*,u8*,u64,"
+            "DrNativeFloat*,DrNativeFloat*,DrNativeFloat*,DrNativeFloat*,DrNativeFloat,DrNativeFloat);\n",
+            [(first_matrix_write,
+              "    DrNativeFloat hud_x01 = f[5], hud_x23 = f[4];\n"
+              "    DrNativeFloat hud_y01 = f[3], hud_y23 = f[2];\n"
+              "    if (lr == DR_NATIVE_GUEST_PC(0x802C2670u))\n"
+              "        dr_native_echoes_hud_position(cpu,mem,work,&hud_x01,&hud_x23,&hud_y01,&hud_y23,f[1],f[0]);\n"
+              + first_matrix_write.replace("work,f[5]", "work,hud_x01")),
+             (second_matrix_write, second_matrix_write.replace("work,f[4]", "work,hud_x23")),
+             (y_matrix_writes[0], y_matrix_writes[0].replace("work,f[3]", "work,hud_y01")),
+             (y_matrix_writes[1], y_matrix_writes[1].replace("work,f[2]", "work,hud_y23"))],
+        ),
+    }
+    for shard in output.glob("native_[0-9]*.c"):
+        source = shard.read_text(encoding="utf-8")
+        modified = False
+        for address in tuple(functions):
+            entry = f"void dr_native_{address}(DrNativeCpu* cpu, u8* mem) {{\n"
+            head, matched, rest = source.partition(entry)
+            if not matched:
+                continue
+            body, end, tail = rest.partition("\n}\n")
+            declarations, replacements = functions.pop(address)
+            for before, after in replacements:
+                if not end or body.count(before) != 1:
+                    raise ValueError(f"The Echoes HUD binding changed at {address}")
+                body = body.replace(before, after)
+            source = head + entry + declarations + body + end + tail
+            modified = True
+        if modified:
+            shard.write_text(source, encoding="utf-8")
+        if not functions:
+            return
+    raise ValueError(f"Missing generated HUD functions: {', '.join(functions)}")
+
+
+def bind_native_frame_wait(output: Path, binding: dict) -> None:
+    caller = int(binding["caller"], 0)
+    call = int(binding["call"], 0)
+    callee = int(binding["callee"], 0)
+    entry = f"void dr_native_{caller:08X}(DrNativeCpu* cpu, u8* mem) {{\n"
+    guest_call = f"    dr_native_{callee:08X}(cpu, mem); }}"
+    for shard in output.glob("native_[0-9]*.c"):
+        source = shard.read_text(encoding="utf-8")
+        head, matched, rest = source.partition(entry)
+        if not matched:
+            continue
+        body, end, tail = rest.partition("\n}\n")
+        call_index = body.find(guest_call)
+        link = f"    lr = DR_NATIVE_GUEST_PC(0x{call + 4:08X}u);"
+        if not end or body.count(guest_call) != 1 or link not in body[:call_index]:
+            raise ValueError("The verified frame-end yield call changed")
+        replacement = (
+            "    extern bool dr_native_wait_frame_slot(DrNativeCpu*,u32,u32,u32,u32,u64);\n"
+            f"    const u64 started = ((u64)r[{binding['start_high_register']}] << 32)"
+            f" | r[{binding['start_low_register']}];\n"
+            f"    if (!dr_native_wait_frame_slot(cpu,DR_NATIVE_GUEST_PC(0x{call:08X}u),"
+            f"{binding['run_queue']}u,{binding['pending']}u,{binding['aborted']}u,started))\n"
+            f"        dr_native_{callee:08X}(cpu, mem); }}"
+        )
+        body = body.replace(guest_call, replacement)
+        shard.write_text(head + matched + body + end + tail, encoding="utf-8")
+        return
+    raise ValueError("The verified frame-end wait function is missing")
+
+
+def prepare_function_native(work: Path, compiler: Path, annotations: Path,
+                            native_thp_video: bool = False, native_frame_wait: bool = False) -> Path:
     from common import digest, write_json
     from native_title import checked_checkout
 
@@ -243,11 +634,21 @@ def prepare_function_native(work: Path, compiler: Path, annotations: Path) -> Pa
 
     identity = {"dol": PROFILE["dol_sha256"], "rels": modules,
                 "annotations": PROFILE["annotation_commit"], "compiler": digest(compiler),
-                "bindings": PROFILE["function_native"], "netplay_draw_gui": PROFILE["netplay_draw_gui"],
+                "generator": digest(Path(__file__)),
+                "bindings": PROFILE["function_native"], "netplay_draw_world": PROFILE["netplay_draw_world"],
                 "netplay_draw_scoreboard": PROFILE["netplay_draw_scoreboard"],
                 "adaptive_camera_frustum": PROFILE["adaptive_camera_frustum"],
+                "keyboard_mouse": PROFILE["keyboard_mouse"],
+                "adaptive_split_gui": PROFILE["adaptive_split_gui"],
+                "adaptive_front_end": PROFILE["adaptive_front_end"],
+                "hud_anchors": PROFILE["hud_anchors"],
                 "display_pixel_aspect_address": PROFILE["display_pixel_aspect_address"],
-                "arena_unlock": PROFILE["multiplayer_arena_unlock"]}
+                "arena_unlock": PROFILE["multiplayer_arena_unlock"],
+                "hide_single_player": PROFILE["hide_single_player"]}
+    if native_thp_video:
+        identity["native_thp_video"] = PROFILE["native_thp_video"]
+    if native_frame_wait:
+        identity["native_frame_wait"] = PROFILE["native_frame_wait"]
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:24]
     output = work / "function-native" / key
     output.mkdir(parents=True, exist_ok=True)
@@ -257,13 +658,28 @@ def prepare_function_native(work: Path, compiler: Path, annotations: Path) -> Pa
             return manifest
 
         hooks = identity["bindings"]
-        subprocess.run([compiler, "function-native", dol, symbols, output / "dol",
-                        hooks["replay_pad_read"], hooks["os_link"], hooks["os_unlink"],
-                        hooks["timebase_wait"], hooks["wait_digest"], hooks["clock_digest"],
-                        hooks["thread_save"], hooks["thread_rfi"], identity["netplay_draw_gui"],
-                        identity["netplay_draw_scoreboard"]], check=True)
+        command = [compiler, "function-native", dol, symbols, output / "dol",
+                   hooks["replay_pad_read"], hooks["os_link"], hooks["os_unlink"],
+                   hooks["timebase_wait"], hooks["wait_digest"], hooks["clock_digest"],
+                   hooks["thread_save"], hooks["thread_rfi"], identity["netplay_draw_world"],
+                   identity["netplay_draw_scoreboard"]]
+        if native_thp_video:
+            thp = identity["native_thp_video"]
+            command.extend((thp["call"], thp["decoder"], str(thp["length_address_gpr"])))
+        subprocess.run(command, check=True)
         match_adaptive_camera_frustum(output / "dol", identity["adaptive_camera_frustum"],
                                       identity["display_pixel_aspect_address"])
+        fit_netplay_world(output / "dol")
+        match_adaptive_split_gui(output / "dol", identity["adaptive_split_gui"],
+                                 identity["display_pixel_aspect_address"])
+        fit_front_end_camera(output / "dol", identity["adaptive_front_end"],
+                             identity["display_pixel_aspect_address"])
+        hide_single_player_label(output / "dol", identity["hide_single_player"],
+                                 identity["adaptive_front_end"]["front_end_active"])
+        bind_keyboard_mouse(output / "dol", identity["keyboard_mouse"])
+        bind_hud_anchors(output / "dol", identity["hud_anchors"])
+        if native_frame_wait:
+            bind_native_frame_wait(output / "dol", identity["native_frame_wait"])
         includes = ["dol/native_sources.cmake"]
         # Canonical addresses label independent RELs in emitted code. The runtime
         # binds these labels to the actual SDK Link/Unlink placements.
@@ -276,13 +692,19 @@ def prepare_function_native(work: Path, compiler: Path, annotations: Path) -> Pa
                             hex(canonical), symbols], check=True)
             if rel.stem == identity["arena_unlock"]["module"]:
                 enable_default_multiplayer_arenas(rel, output / destination, identity["arena_unlock"])
+            if rel.stem == identity["hide_single_player"]["module"]:
+                hide_single_player_node(output / destination, identity["hide_single_player"])
             includes.append(f"{destination}/native_rel_sources.cmake")
             canonical += (rel.stat().st_size + 0x1ffff) & ~0xffff
         write_json(output / "identity.json", identity)
         pending = output / "native_sources.cmake.tmp"
         title_view = (ROOT / "runtime" / "echoes_netplay_view.c").as_posix()
+        title_mouse = (ROOT / "runtime" / "echoes_keyboard_mouse.c").as_posix()
+        title_hud = (ROOT / "runtime" / "echoes_hud_layout.c").as_posix()
         pending.write_text(f'set(DR_NATIVE_NETPLAY_VIEW "{title_view}")\n'
-                           f'set(DR_NATIVE_NETPLAY_VIEW_ENTRY "{identity["netplay_draw_gui"]}")\n' +
+                           f'set(DR_NATIVE_KEYBOARD_MOUSE_SOURCE "{title_mouse}")\n'
+                           f'set(DR_NATIVE_TITLE_HUD_SOURCE "{title_hud}")\n'
+                           f'set(DR_NATIVE_NETPLAY_VIEW_ENTRY "{identity["netplay_draw_world"]}")\n' +
                            f'set(DR_NATIVE_NETPLAY_OVERLAY_ENTRY "{identity["netplay_draw_scoreboard"]}")\n' +
                            "".join(f'include("${{CMAKE_CURRENT_LIST_DIR}}/{path}")\n' for path in includes),
                            encoding="utf-8")
@@ -392,7 +814,7 @@ def build(work: Path, bios: Path, library: Path, jobs: int, discovery: bool, *,
 
 def run(work: Path, bios: Path, disc: Path, session: str, port: int, blocks: int, *,
         profile: Path | None = None, background: bool = True, diagnostics: bool = True,
-        muted_audio: bool = False) -> int:
+        muted_audio: bool = False, cards: list[str] | None = None) -> int:
     from common import digest, environment, write_json
 
     if Path(session).name != session or session in ("", ".", ".."):
@@ -428,6 +850,14 @@ def run(work: Path, bios: Path, disc: Path, session: str, port: int, blocks: int
                GCN_WINDOW="1", GCN_WINDOW_TITLE=PROFILE["name"],
                SDL_WINDOW_ACTIVATE_WHEN_SHOWN="0" if background else "1",
                GCNLLR_DISPLAY_DATA=str(storage), GCNLLR_DISPLAY_CACHE=str(out / "display-cache"))
+    if cards is not None:
+        for slot, path in zip(("A", "B"), cards, strict=True):
+            env.pop(f"GCN_MEMCARD_{slot}", None)
+            env.pop(f"GCN_MEMCARD_{slot}_NONE", None)
+            if path == "-":
+                env[f"GCN_MEMCARD_{slot}_NONE"] = "1"
+            else:
+                env[f"GCN_MEMCARD_{slot}"] = path
     if background:
         env["GCN_RTC_FIXED"] = "803433600"
     else:
@@ -478,21 +908,45 @@ def lock_file(path: Path, busy: str):
         yield
 
 
+def retain_legacy_device_cache(directory: Path) -> None:
+    if (directory / "dawn_cache.db").exists():
+        return
+    try:
+        source = max((path for path in directory.glob("*/dawn_cache.db")
+                      if re.fullmatch(r"[0-9a-f]{64}", path.parent.name)),
+                     key=lambda path: path.stat().st_mtime_ns, default=None)
+    except OSError as error:
+        print(f"Could not restore the previous graphics device cache: {error}", file=sys.stderr)
+        return
+    if source is not None:
+        from native_title import seed_graphics_device_cache
+        seed_graphics_device_cache(directory, source)
+
+
 def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: Path,
                     session: str, port: int, *, background: bool, diagnostics: bool,
                     fit_to_screen: bool, efb_scale: int | None = None,
-                    interpolation_fps: int = 0, netplay: list[str] | None = None) -> int:
+                    interpolation_fps: int = 0, netplay: list[str] | None = None,
+                    widescreen_aspect: str = "fit", netplay_aspect: str = "16:9",
+                    keyboard_mouse: str | None = None, cards: list[str] | None = None,
+                    netplay_input: Path | None = None, netplay_blank_card: bool = False) -> int:
     from common import environment, write_json
     from native_title import closure
 
     module = receipt.get("native_module")
-    if interpolation_fps or netplay:
+    widescreen = fit_to_screen and not netplay
+    fixed_aspect = widescreen and widescreen_aspect != "fit"
+    if interpolation_fps or netplay or fixed_aspect or keyboard_mouse:
         host_build = json.loads(Path(receipt["native_host"]).read_text(encoding="utf-8"))
         features = host_build.get("configuration", {})
         if interpolation_fps and (os.name != "nt" or not features.get("scanout_interpolation")):
             raise ValueError("Frame interpolation requires a compatible Windows GX build.")
         if netplay and not features.get("netplay"):
             raise ValueError("This Echoes runtime was built without Recomp Net.")
+        if fixed_aspect and not features.get("fixed_display_aspect"):
+            raise ValueError("Fixed widescreen requires a compatible native GX build.")
+        if keyboard_mouse and not features.get("keyboard_mouse"):
+            raise ValueError("Mouse + Keyboard requires a compatible native Echoes build.")
     inputs = closure(Path(receipt["native_host"]), Path(module) if module is not None else None, bios, disc)
     if inputs["disc"]["sha256"] != PROFILE["disc_sha256"]:
         raise ValueError("Disc differs from the verified original")
@@ -504,21 +958,54 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
     out = profile / "sessions" / session
     out.mkdir(parents=True, exist_ok=False)
     # The profile lock also protects the renderer cache across Play sessions.
-    display = profile / "display-cache"
-    display.mkdir(exist_ok=True)
-    command = [inputs["executable"]["path"], str(bios / "ipl.bin"), "--play", "--disc", str(disc),
+    device_cache = profile / "display-cache"
+    device_cache.mkdir(exist_ok=True)
+    retain_legacy_device_cache(device_cache)
+    display = device_cache
+    executable = Path(inputs["executable"]["path"])
+    seed = executable.with_name("initial_pipeline_cache.db")
+    if seed.is_file():
+        with seed.open("rb") as cached:
+            seed_id = hashlib.file_digest(cached, "sha256").hexdigest()
+        # Keep the cache learned from each seed, including across downgrades.
+        display /= seed_id
+        display.mkdir(exist_ok=True)
+        pipeline_cache = display / "pipeline_cache.db"
+        if not pipeline_cache.exists():
+            pending_cache = display / "pipeline_cache.db.pending"
+            shutil.copyfile(seed, pending_cache)
+            pending_cache.replace(pipeline_cache)
+    command = [str(executable), str(bios / "ipl.bin"), "--play", "--disc", str(disc),
                "--graphics", str(profile), str(display)]
     if netplay:
         hashes = [inputs["executable"]["sha256"], inputs["disc"]["sha256"],
                   *[entry["sha256"] for _, entry in sorted(inputs["bios"].items())]]
-        identity = hashlib.sha256("".join(hashes).encode("ascii")).hexdigest()[:8]
+        if "module" in inputs:
+            hashes.append(inputs["module"]["sha256"])
+        identity = hashlib.sha256("".join(hashes).encode("ascii")).hexdigest()
+        if features.get("netplay_input_replay"):
+            if netplay_input is not None:
+                command.extend(("--netplay-play-input", str(netplay_input)))
+            elif diagnostics:
+                command.extend(("--netplay-record-input", str(out / "netplay-inputs.bin")))
+        elif netplay_input is not None:
+            raise ValueError("This Echoes runtime does not support netplay input playback.")
+        else:
+            identity = identity[:8]
         command.extend(("--netplay", *netplay, identity))
+        if netplay_blank_card:
+            command.append("--netplay-blank-card-a")
     else:
-        card = profile / "MemoryCardA.raw"
-        if not card.exists():
-            with card.open("xb") as new_card:
-                new_card.write(b"\xff" * 0x1000000)
-        command.extend(("--card-a", str(card), "--sram", str(profile / "SRAM.raw")))
+        if cards is None:
+            card = profile / "MemoryCardA.raw"
+            if not card.exists():
+                with card.open("xb") as new_card:
+                    new_card.write(b"\xff" * 0x1000000)
+            cards = [str(card), "-"]
+        for slot, path in zip(("a", "b"), cards, strict=True):
+            if path != "-":
+                command.extend((f"--card-{slot}", path))
+        command.extend(("--sram", str(profile / "SRAM.raw")))
     if "module" in inputs:
         command.extend(("--module", inputs["module"]["path"]))
     if port:
@@ -526,26 +1013,43 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
     if background:
         command.extend(("--hidden", "--mute"))
     env = environment(out, playback=not background)
+    env["GCNLLR_DEVICE_CACHE_DIRECTORY"] = str(device_cache)
+    env["GCNLLR_DISC_PREFETCH_PLAN"] = str(ROOT / "runtime" / "disc-prefetch.txt")
     if efb_scale is not None:
         env["GCNLLR_EFB_SCALE"] = str(efb_scale)
     env["GCNLLR_FRAME_INTERPOLATION"] = str(interpolation_fps)
+    env.pop("GCNLLR_NETPLAY_ASPECT", None)
     if netplay:
         env["ECHOES_UNLOCK_MULTIPLAYER_ARENAS"] = "1"
+        env["GCNLLR_NETPLAY_ASPECT"] = netplay_aspect
     env.update(GCN_WINDOW_TITLE=PROFILE["name"], GCNLLR_NATIVE_CAPTURE="1" if diagnostics else "0",
                SDL_WINDOW_ACTIVATE_WHEN_SHOWN="0" if background else "1")
     env.pop("GCNLLR_CONTROLLER_PROFILE", None)
     env.pop("GCNLLR_FRAME_TIMES", None)
     env.pop("GCNLLR_DISPLAY_PIXEL_ASPECT", None)
-    if fit_to_screen and not netplay:
+    env.pop("GCNLLR_DISPLAY_ASPECT", None)
+    env.pop("GCNLLR_KEYBOARD_MOUSE", None)
+    env.pop("GCNLLR_MOUSE_SENSITIVITY_FILE", None)
+    if widescreen:
         env["GCNLLR_DISPLAY_PIXEL_ASPECT"] = PROFILE["display_pixel_aspect_address"]
+    if fixed_aspect:
+        env["GCNLLR_DISPLAY_ASPECT"] = widescreen_aspect
+    if keyboard_mouse:
+        env["GCNLLR_KEYBOARD_MOUSE"] = keyboard_mouse
+        env["GCNLLR_MOUSE_SENSITIVITY_FILE"] = str(profile / "mouse-sensitivity.cfg")
     controllers = profile / "controllers.cfg"
     if controllers.is_file() and receipt.get("controller_profiles"):
         env["GCNLLR_CONTROLLER_PROFILE"] = str(controllers)
     if diagnostics:
         env["GCNLLR_FRAME_TIMES"] = str(out / "frame-times.csv")
     write_json(out / "session.json", {"build": inputs, "command": command,
-                                     "debug_port": port, "fit_to_screen": fit_to_screen and netplay is None,
+                                     "debug_port": port, "fit_to_screen": widescreen and not fixed_aspect,
+                                     "widescreen_aspect": widescreen_aspect if widescreen else "off",
+                                     "keyboard_mouse": bool(keyboard_mouse),
                                      "netplay": netplay is not None,
+                                     "netplay_blank_card_a": netplay_blank_card,
+                                     "netplay_input_playback": str(netplay_input) if netplay_input else None,
+                                     "netplay_aspect": netplay_aspect if netplay else None,
                                      "multiplayer_arena_unlock_requested":
                                          env.get("ECHOES_UNLOCK_MULTIPLAYER_ARENAS") != "0",
                                      "requested_efb_scale": env.get("GCNLLR_EFB_SCALE", "1"),
@@ -559,7 +1063,10 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
 
 def play(work: Path, bios: Path, disc: Path, profile: Path, port: int, *,
          background: bool, diagnostics: bool, fit_to_screen: bool, efb_scale: int | None = None,
-         interpolation_fps: int | None = None, netplay: list[str] | None = None) -> int:
+         interpolation_fps: int | None = None, netplay: list[str] | None = None,
+         widescreen_aspect: str = "fit", netplay_aspect: str = "16:9",
+         keyboard_mouse: str | None = None, cards: list[str] | None = None,
+         netplay_input: Path | None = None, netplay_blank_card: bool = False) -> int:
     profile.mkdir(parents=True, exist_ok=True)
     session = f"play-{uuid4().hex}"
     try:
@@ -577,20 +1084,34 @@ def play(work: Path, bios: Path, disc: Path, profile: Path, port: int, *,
             if efb_scale is not None and (efb_scale < 1 or not receipt.get("efb_supersampling") or
                                           receipt.get("runtime") != "recompcore"):
                 raise ValueError("Choose a positive EFB scale with a supersampling-capable RecompCore build.")
+            if widescreen_aspect not in ("fit", "16:9", "21:9", "32:9"):
+                raise ValueError("Choose Fit to screen, 16:9, 21:9, or 32:9 widescreen.")
             if interpolation_fps and not 31 <= interpolation_fps <= 360:
                 raise ValueError("Choose 30 for native presentation or an interpolation target from 31 to 360 fps.")
             if interpolation_fps and receipt.get("runtime") != "recompcore":
                 raise ValueError("Frame interpolation requires a compatible Windows GX build.")
             if netplay and receipt.get("runtime") != "recompcore":
                 raise ValueError("Recomp Net requires the function-native Echoes runtime.")
+            if cards is not None and not netplay:
+                selected = [None if path == "-" else Path(path).resolve(strict=True) for path in cards]
+                for slot, card in zip(("A", "B"), selected, strict=True):
+                    if card is not None and not card.is_file():
+                        raise ValueError(f"Memory Card {slot} is not a file.")
+                if all(selected) and selected[0].samefile(selected[1]):
+                    raise ValueError("Choose a different memory card for each slot.")
+                cards = ["-" if card is None else str(card) for card in selected]
             if receipt.get("runtime") == "recompcore":
                 code = play_recompcore(work, receipt, bios, disc, profile, session, port,
                                        background=background, diagnostics=diagnostics,
                                        fit_to_screen=fit_to_screen, efb_scale=efb_scale,
-                                       interpolation_fps=interpolation_fps, netplay=netplay)
+                                       interpolation_fps=interpolation_fps, netplay=netplay,
+                                       widescreen_aspect=widescreen_aspect,
+                                       netplay_aspect=netplay_aspect,
+                                       keyboard_mouse=keyboard_mouse, cards=cards,
+                                       netplay_input=netplay_input, netplay_blank_card=netplay_blank_card)
             else:
                 code = run(work, bios, disc, session, port, 0, profile=profile,
-                           background=background, diagnostics=diagnostics)
+                           background=background, diagnostics=diagnostics, cards=cards)
             if code:
                 raise RuntimeError(f"Runtime exited with code {code}. See sessions/{session}/run.log.")
         return 0
@@ -650,6 +1171,10 @@ def main() -> None:
     function_native.add_argument("--work-root", type=Path, required=True)
     function_native.add_argument("--compiler", type=Path, required=True)
     function_native.add_argument("--annotations", type=Path, required=True)
+    function_native.add_argument("--native-thp-video", action="store_true",
+                                 help="Bind the host decoder at the verified movie call site.")
+    function_native.add_argument("--native-frame-wait", action="store_true",
+                                 help="Advance an idle frame-end thread to device events.")
     prep.add_argument("--rels", action="store_true", help="Extract verified relocatable modules.")
     producer = subparsers.add_parser("build")
     producer.add_argument("--work-root", type=Path, required=True)
@@ -685,10 +1210,19 @@ def main() -> None:
     player.add_argument("--background", action="store_true", help="Hide and mute unattended QA.")
     player.add_argument("--no-diagnostics", action="store_true")
     player.add_argument("--no-fit-to-screen", action="store_true")
+    player.add_argument("--widescreen-aspect", choices=("fit", "16:9", "21:9", "32:9"), default="fit")
+    player.add_argument("--netplay-aspect", choices=("4:3", "16:9", "21:9", "32:9"), default="16:9")
+    player.add_argument("--keyboard-mouse", help=argparse.SUPPRESS)
+    player.add_argument("--cards", nargs=2, metavar=("CARD_A", "CARD_B"),
+                        help="Mount the selected raw card in each slot. Use - for an empty slot.")
     player.add_argument("--efb-scale", type=int, help="Render at an integer multiple of the original EFB dimensions.")
     player.add_argument("--netplay", nargs=6,
                         metavar=("SESSION", "SEAT", "DELAY", "PORTS", "BIND", "PEER"),
                         help="Play a negotiated Recomp Net session with isolated console settings.")
+    player.add_argument("--netplay-play-input", type=Path,
+                        help="Replay recorded Recomp Net inputs locally using the --netplay seat and port map.")
+    player.add_argument("--netplay-blank-card-a", action="store_true",
+                        help="Use the volatile formatted Slot A card used by Play Echoes Netplay Test.")
     interpolation = player.add_mutually_exclusive_group()
     interpolation.add_argument("--interpolate", action="store_const", const=60,
                                dest="interpolation_fps", help="Enable the 60 fps interpolation preset.")
@@ -702,7 +1236,8 @@ def main() -> None:
     if args.command == "prepare":
         print(prepare(args.disc.resolve(), work, include_rels=args.rels))
     elif args.command == "prepare-function-native":
-        print(prepare_function_native(work, args.compiler.resolve(), args.annotations.resolve()))
+        print(prepare_function_native(work, args.compiler.resolve(), args.annotations.resolve(),
+                                      args.native_thp_video, args.native_frame_wait))
     elif args.command == "build":
         if args.jobs < 1:
             parser.error("--jobs must be positive")
@@ -720,11 +1255,21 @@ def main() -> None:
     else:
         if args.port and not 1024 <= args.port <= 65535:
             parser.error("Invalid debug port")
+        if args.netplay_play_input is not None and not args.netplay:
+            parser.error("--netplay-play-input requires --netplay")
+        if args.netplay_blank_card_a and not args.netplay:
+            parser.error("--netplay-blank-card-a requires --netplay")
         raise SystemExit(play(work, args.bios.resolve(), args.disc.resolve(), args.profile.resolve(),
                               args.port, background=args.background,
                               diagnostics=not args.no_diagnostics,
                                fit_to_screen=not args.no_fit_to_screen, efb_scale=args.efb_scale,
-                               interpolation_fps=args.interpolation_fps, netplay=args.netplay))
+                               widescreen_aspect=args.widescreen_aspect,
+                               netplay_aspect=args.netplay_aspect,
+                               keyboard_mouse=args.keyboard_mouse,
+                               interpolation_fps=args.interpolation_fps, netplay=args.netplay,
+                              cards=args.cards,
+                              netplay_input=args.netplay_play_input.resolve() if args.netplay_play_input else None,
+                              netplay_blank_card=args.netplay_blank_card_a))
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ static inline LauncherTheme launcher_theme_gamecube(void) {
     LauncherTheme t = launcher_theme_default();
     t.background = lng_rgba(.039f, .028f, .083f, 1);
     t.background2 = lng_rgba(.111f, .071f, .205f, 1);
-    t.panel = lng_rgba(.074f, .057f, .130f, .86f);
+    t.panel = lng_rgba(.074f, .057f, .130f, .74f);
     t.panel_hovered = lng_rgba(.137f, .103f, .230f, .94f);
     t.control = lng_rgba(.145f, .105f, .244f, .92f);
     t.control_hovered = lng_rgba(.222f, .163f, .342f, .95f);

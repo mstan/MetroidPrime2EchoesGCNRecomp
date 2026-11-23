@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "build_config.h"
-#include "gamecube_input.hpp"
+#include "controller_settings.h"
+#include "gamecube_memory_cards.hpp"
+#include "keyboard_mouse.hpp"
 #include "recomp_launcher.h"
 #include "sha256.h"
 #if ECHOES_NETPLAY
@@ -13,12 +15,15 @@
 #include <SDL3/SDL_main.h>
 #endif
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <iterator>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -26,18 +31,34 @@
 
 namespace {
 namespace fs = std::filesystem;
+namespace mk = gcnllr::keyboard_mouse;
 constexpr char diagnostics_id[] = "echoes.gameplay-diagnostics";
 constexpr char widescreen_id[] = "echoes.widescreen";
+constexpr char supersampling_id[] = "echoes.supersampling";
 constexpr char interpolation_id[] = "echoes.frame-interpolation";
-constexpr char interpolation_rate_id[] = "target-fps";
-constexpr std::array presentation_rates{30, 60, 120};
+constexpr char keyboard_mouse_id[] = "echoes.mouse-keyboard";
 constexpr int default_presentation_rate = 60;
+constexpr int default_supersampling = 2;
 
-bool supported_presentation_rate(int rate) {
-    for (int choice : presentation_rates)
-        if (rate == choice)
-            return true;
-    return false;
+struct Choice {
+    int value;
+    const char* token;
+    const char* label;
+};
+constexpr Choice aspect_choices[]{
+    {0, "fit", "Fit to screen"}, {16, "16:9", "16:9"}, {21, "21:9", "21:9"}, {32, "32:9", "32:9"},
+};
+constexpr Choice multiplayer_aspect_choices[]{
+    {4, "4:3", "4:3"}, {16, "16:9", "16:9"}, {21, "21:9", "21:9"}, {32, "32:9", "32:9"},
+};
+constexpr int default_multiplayer_aspect = 16;
+constexpr Choice supersampling_choices[]{{2, "2", "2×"}, {3, "3", "3×"}, {4, "4", "4×"}};
+constexpr Choice rate_choices[]{{30, "30", "30 fps"}, {60, "60", "60 fps"}, {120, "120", "120 fps"}};
+
+void load_choice(std::istream& file, int& value, const Choice* begin, const Choice* end) {
+    int saved;
+    if (file >> saved && std::any_of(begin, end, [=](const Choice& choice) { return choice.value == saved; }))
+        value = saved;
 }
 
 template <size_t Size>
@@ -50,12 +71,23 @@ struct Profile {
     std::string disc;
     std::string bios;
     bool diagnostics = true;
-    bool fit_to_screen = true;
-    bool supersampling = false;
+    bool widescreen = true;
+    bool supersampling = true;
     bool interpolation = true;
     int interpolation_rate = default_presentation_rate;
+    int supersampling_scale = default_supersampling;
+    int widescreen_aspect = 0;
+    int multiplayer_aspect = default_multiplayer_aspect;
+    bool use_keyboard_mouse = true;
+    mk::Settings keyboard_mouse;
+    std::array<std::string, 2> card_paths;
+    std::array<bool, 2> card_enabled{true, true};
 
     fs::path settings() const { return fs::u8path(directory) / "launcher.cfg"; }
+    fs::path sensitivity_path() const { return fs::u8path(directory) / mk::sensitivity_file; }
+    void refresh_sensitivity() {
+        keyboard_mouse.sensitivity = mk::load_sensitivity(sensitivity_path(), keyboard_mouse.sensitivity);
+    }
 
     void load() {
         std::ifstream file(settings());
@@ -69,17 +101,36 @@ struct Profile {
             diagnostics = record;
             bool fit;
             if (file >> fit)
-                fit_to_screen = fit;
+                widescreen = fit;
             bool scale;
             if (file >> scale)
                 supersampling = scale;
             bool smooth;
             if (file >> smooth)
                 interpolation = smooth;
-            int rate;
-            if ((file >> rate) && supported_presentation_rate(rate))
-                interpolation_rate = rate;
+            load_choice(file, interpolation_rate, std::begin(rate_choices), std::end(rate_choices));
+            load_choice(file, supersampling_scale, std::begin(supersampling_choices), std::end(supersampling_choices));
+            load_choice(file, widescreen_aspect, std::begin(aspect_choices), std::end(aspect_choices));
+            bool mouse;
+            if (file >> mouse) {
+                std::string bindings;
+                std::getline(file, bindings);
+                std::istringstream encoded(bindings);
+                if (keyboard_mouse.load(encoded))
+                    use_keyboard_mouse = mouse;
+            }
+            load_choice(file, multiplayer_aspect, std::begin(multiplayer_aspect_choices),
+                        std::end(multiplayer_aspect_choices));
+            for (size_t slot = 0; slot < card_paths.size(); ++slot) {
+                bool enabled;
+                std::string path;
+                if (!(file >> enabled >> std::quoted(path)))
+                    break;
+                card_enabled[slot] = enabled;
+                card_paths[slot] = std::move(path);
+            }
         }
+        refresh_sensitivity();
     }
 
     bool save() const {
@@ -88,8 +139,14 @@ struct Profile {
         pending += "." + std::to_string(SDL_GetPerformanceCounter()) + ".tmp";
         std::ofstream file(pending);
         file << std::quoted(disc) << '\n' << std::quoted(bios) << '\n'
-             << diagnostics << '\n' << fit_to_screen << '\n' << supersampling << '\n'
-             << interpolation << '\n' << interpolation_rate << '\n';
+             << diagnostics << '\n' << widescreen << '\n' << supersampling << '\n'
+             << interpolation << '\n' << interpolation_rate << '\n'
+             << supersampling_scale << '\n' << widescreen_aspect << '\n'
+             << use_keyboard_mouse << ' ';
+        keyboard_mouse.write(file);
+        file << '\n' << multiplayer_aspect << '\n';
+        for (size_t slot = 0; slot < card_paths.size(); ++slot)
+            file << card_enabled[slot] << ' ' << std::quoted(card_paths[slot]) << '\n';
         file.close();
         if (file && SDL_RenamePath(pending.u8string().c_str(), current.u8string().c_str()))
             return true;
@@ -163,34 +220,81 @@ int persist_setup(void* context, const char* disc, const char* bios) {
     return 0;
 }
 
+struct ModOption {
+    const char* id;
+    const char* label;
+    const char* description;
+    int Profile::*value;
+    int default_value;
+    const Choice* choices;
+    size_t count;
+
+    const Choice& selected(int selected_value) const {
+        const auto end = choices + count;
+        const auto found = std::find_if(choices, end, [=](const Choice& choice) {
+            return choice.value == selected_value;
+        });
+        return found == end ? choices[0] : *found;
+    }
+};
+
+constexpr ModOption widescreen_option{
+    "aspect", "Aspect ratio", "Fit to screen follows the game window. Presets keep a fixed aspect ratio.",
+    &Profile::widescreen_aspect, 0, aspect_choices, std::size(aspect_choices)};
+constexpr ModOption multiplayer_aspect_option{
+    "multiplayer-aspect", "Independent multiplayer aspect", "Choose the aspect of your own netplay view.",
+    &Profile::multiplayer_aspect, default_multiplayer_aspect,
+    multiplayer_aspect_choices, std::size(multiplayer_aspect_choices)};
+constexpr ModOption supersampling_option{
+    "scale", "Render scale", "Render at a higher resolution and downsample to smooth edges.",
+    &Profile::supersampling_scale, default_supersampling, supersampling_choices, std::size(supersampling_choices)};
+constexpr ModOption interpolation_option{
+    "target-fps", "Presentation rate", "30 fps uses native frames. 60 and 120 fps add generated frames.",
+    &Profile::interpolation_rate, default_presentation_rate, rate_choices, std::size(rate_choices)};
+
 struct Mod {
     const char* id;
     const char* name;
     const char* description;
     bool Profile::*enabled;
+    const ModOption* option = nullptr;
 };
 
 const auto mods_catalog = [] {
     std::vector<Mod> mods{
-        {widescreen_id, "Fit to screen",
-         "Fill the game window and adjust each local player's camera as the window resizes.",
-         &Profile::fit_to_screen},
+        {widescreen_id, "Widescreen",
+         "Extend the game view horizontally. Choose Fit to screen or a fixed aspect ratio.",
+         &Profile::widescreen, &widescreen_option},
         {diagnostics_id, "Gameplay Diagnostics",
-         "Record CPU fallback and guest code-page misses in each game session.",
+         "Record frame timings and CPU diagnostics. Supported netplay builds also record synchronized inputs.",
          &Profile::diagnostics},
     };
     if (efb_supersampling)
-        mods.push_back({"echoes.supersampling", "2× supersampling",
-            "Render at 1280×960 and average four samples per output pixel to smooth edges.",
-            &Profile::supersampling});
+        mods.push_back({supersampling_id, "Super Sampling",
+            "Render at up to four times the original width and height to smooth edges.",
+            &Profile::supersampling, &supersampling_option});
     if (scanout_interpolation)
         mods.push_back({interpolation_id, "Frame interpolation",
             "Choose native 30 fps or generate in-between frames for 60 or 120 fps.",
-            &Profile::interpolation});
+            &Profile::interpolation, &interpolation_option});
+    if (keyboard_mouse_supported)
+        mods.push_back({keyboard_mouse_id, "Mouse + Keyboard",
+            "Click in gameplay to capture mouse aim. Press Escape for aim settings.",
+            &Profile::use_keyboard_mouse});
     return mods;
 }();
 
 int mod_count(void*) { return static_cast<int>(mods_catalog.size()); }
+
+bool is_mouse_mod(const char* package) {
+    return keyboard_mouse_supported && package && !std::strcmp(package, keyboard_mouse_id);
+}
+
+int option_count(const Mod& mod) {
+    if (ECHOES_NETPLAY && mod.option == &widescreen_option)
+        return 2;
+    return is_mouse_mod(mod.id) ? mk::ActionCount + 2 : mod.option ? 1 : 0;
+}
 
 int mod_package(void* context, int index, RecompLauncherCModPackage* out) {
     if (index < 0 || index >= mod_count(context))
@@ -201,7 +305,7 @@ int mod_package(void* context, int index, RecompLauncherCModPackage* out) {
     copy(out->name, mod.name);
     copy(out->description, mod.description);
     out->enabled = static_cast<Profile*>(context)->*mod.enabled;
-    out->option_count = std::strcmp(mod.id, interpolation_id) == 0 ? 1 : 0;
+    out->option_count = option_count(mod);
     return 1;
 }
 
@@ -216,50 +320,128 @@ int mod_feature(void* context, int index, RecompLauncherCModFeature* out) {
     copy(out->name, mod.name);
     copy(out->description, mod.description);
     out->enabled = static_cast<Profile*>(context)->*mod.enabled;
-    if (std::strcmp(mod.id, interpolation_id) == 0) {
-        out->option_count = 1;
+    out->option_count = option_count(mod);
+    if (std::strcmp(mod.id, interpolation_id) == 0)
         out->channel = RECOMP_MOD_CHANNEL_EXPERIMENTAL;
+    return 1;
+}
+
+const ModOption* option_for(const char* package, const char* option = nullptr) {
+    if (!package)
+        return nullptr;
+    if (ECHOES_NETPLAY && option && !std::strcmp(package, widescreen_id) &&
+        !std::strcmp(option, multiplayer_aspect_option.id))
+        return &multiplayer_aspect_option;
+    const auto found = std::find_if(mods_catalog.begin(), mods_catalog.end(), [=](const Mod& mod) {
+        return std::strcmp(package, mod.id) == 0;
+    });
+    return found == mods_catalog.end() ? nullptr : found->option;
+}
+
+int mod_option(void* context, const char* package, int index, RecompLauncherCModOption* out) {
+    if (is_mouse_mod(package)) {
+        if (index < 0 || index >= mk::ActionCount + 2)
+            return 0;
+        const auto& settings = static_cast<Profile*>(context)->keyboard_mouse;
+        if (index >= 2) {
+            const auto& action = mk::actions[index - 2];
+            copy(out->id, action.id);
+            copy(out->label, action.label);
+            copy(out->group, action.group);
+            copy(out->value, mk::encode_bindings(settings.bindings[index - 2]));
+            copy(out->default_value, mk::encode_bindings(action.initial));
+            out->type = RECOMP_MOD_OPTION_BINDING;
+        } else if (index == 0) {
+            copy(out->id, "sensitivity");
+            copy(out->label, "Aim sensitivity");
+            copy(out->group, "Mouse aim");
+            copy(out->value, std::to_string(settings.sensitivity));
+            copy(out->default_value, std::to_string(mk::default_sensitivity));
+            out->type = RECOMP_MOD_OPTION_INTEGER;
+            out->min_value = mk::min_sensitivity;
+            out->max_value = mk::max_sensitivity;
+            out->step = 1;
+        } else {
+            copy(out->id, "invert-y");
+            copy(out->label, "Invert vertical aim");
+            copy(out->group, "Mouse aim");
+            copy(out->value, settings.invert_y ? "true" : "false");
+            copy(out->default_value, "false");
+            out->type = RECOMP_MOD_OPTION_BOOLEAN;
+        }
+        return 1;
     }
-    return 1;
-}
-
-int interpolation_option(void* context, const char* package, int index, RecompLauncherCModOption* out) {
-    if (!scanout_interpolation || !package || index != 0 || std::strcmp(package, interpolation_id))
+    const auto* spec = option_for(package);
+    if (ECHOES_NETPLAY && index == 1 && spec == &widescreen_option)
+        spec = &multiplayer_aspect_option;
+    else if (index != 0)
         return 0;
-    copy(out->id, interpolation_rate_id);
-    copy(out->label, "Presentation rate");
-    copy(out->description, "30 fps uses native frames. 60 and 120 fps add generated frames.");
-    copy(out->value, std::to_string(static_cast<Profile*>(context)->interpolation_rate));
-    copy(out->default_value, std::to_string(default_presentation_rate));
+    if (!spec)
+        return 0;
+    copy(out->id, spec->id);
+    copy(out->label, spec->label);
+    copy(out->description, spec->description);
+    copy(out->value, spec->selected(static_cast<Profile*>(context)->*spec->value).token);
+    copy(out->default_value, spec->selected(spec->default_value).token);
     out->type = RECOMP_MOD_OPTION_CHOICE;
-    out->choice_count = static_cast<int>(presentation_rates.size());
+    out->choice_count = static_cast<int>(spec->count);
     return 1;
 }
 
-int interpolation_choice(void*, const char* package, const char* option, int index,
-                         RecompLauncherCModChoice* out) {
-    if (!scanout_interpolation || !package || !option || std::strcmp(package, interpolation_id) ||
-        std::strcmp(option, interpolation_rate_id) ||
-        index < 0 || index >= static_cast<int>(presentation_rates.size()))
+int mod_choice(void*, const char* package, const char* option, int index,
+               RecompLauncherCModChoice* out) {
+    const auto* spec = option_for(package, option);
+    if (!spec || !option || std::strcmp(option, spec->id) ||
+        index < 0 || static_cast<size_t>(index) >= spec->count)
         return 0;
-    const auto rate = std::to_string(presentation_rates[index]);
-    copy(out->value, rate);
-    copy(out->label, rate + " fps");
+    copy(out->value, spec->choices[index].token);
+    copy(out->label, spec->choices[index].label);
     return 1;
 }
 
-int set_interpolation_option(void* context, const char* package, const char* option, const char* value) {
-    if (!scanout_interpolation || !package || !option || !value ||
-        std::strcmp(package, interpolation_id) || std::strcmp(option, interpolation_rate_id))
+int set_mod_option(void* context, const char* package, const char* option, const char* value) {
+    if (is_mouse_mod(package) && option && value) {
+        auto& profile = *static_cast<Profile*>(context);
+        Profile proposed = profile;
+        auto& settings = proposed.keyboard_mouse;
+        const std::string_view id(option), token(value);
+        if (id == "sensitivity") {
+            const char* end = token.data() + token.size();
+            int percent;
+            const auto parsed = std::from_chars(token.data(), end, percent);
+            if (parsed.ec != std::errc{} || parsed.ptr != end ||
+                !mk::save_sensitivity(profile.sensitivity_path(), percent))
+                return 0;
+            profile.keyboard_mouse.sensitivity = percent;
+            return 1;
+        } else if (id == "invert-y") {
+            if (token != "true" && token != "false")
+                return 0;
+            settings.invert_y = token == "true";
+        } else {
+            const auto action = std::find_if(mk::actions.begin(), mk::actions.end(),
+                [=](const mk::ActionInfo& item) { return id == item.id; });
+            if (action == mk::actions.end() ||
+                !mk::parse_bindings(token, settings.bindings[action - mk::actions.begin()]))
+                return 0;
+        }
+        if (!proposed.save())
+            return 0;
+        profile = std::move(proposed);
+        return 1;
+    }
+    const auto* spec = option_for(package, option);
+    if (!spec || !option || !value || std::strcmp(option, spec->id))
         return 0;
-    const char* end = value + std::strlen(value);
-    int rate{};
-    const auto parsed = std::from_chars(value, end, rate);
-    if (parsed.ec != std::errc{} || parsed.ptr != end || !supported_presentation_rate(rate))
+    const auto end = spec->choices + spec->count;
+    const auto choice = std::find_if(spec->choices, end, [=](const Choice& choice) {
+        return std::strcmp(value, choice.token) == 0;
+    });
+    if (choice == end)
         return 0;
     auto& profile = *static_cast<Profile*>(context);
     Profile proposed = profile;
-    proposed.interpolation_rate = rate;
+    proposed.*spec->value = choice->value;
     if (!proposed.save())
         return 0;
     profile = std::move(proposed);
@@ -297,11 +479,16 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
         "--port", debug_port.c_str()};
     if (!profile.diagnostics)
         arguments.push_back("--no-diagnostics");
-    if (!profile.fit_to_screen)
+    if (!profile.widescreen) {
         arguments.push_back("--no-fit-to-screen");
+    } else {
+        arguments.push_back("--widescreen-aspect");
+        arguments.push_back(widescreen_option.selected(profile.widescreen_aspect).token);
+    }
+    const auto scale = std::to_string(profile.supersampling ? profile.supersampling_scale : 1);
     if (efb_supersampling) {
         arguments.push_back("--efb-scale");
-        arguments.push_back(profile.supersampling ? "2" : "1");
+        arguments.push_back(scale.c_str());
     }
     if (scanout_interpolation) {
         arguments.push_back("--interpolation-fps");
@@ -309,6 +496,14 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
     }
     if (background)
         arguments.push_back("--background");
+    std::string mouse_settings;
+    if (keyboard_mouse_supported && profile.use_keyboard_mouse) {
+        std::ostringstream encoded;
+        profile.keyboard_mouse.write(encoded);
+        mouse_settings = encoded.str();
+        arguments.push_back("--keyboard-mouse");
+        arguments.push_back(mouse_settings.c_str());
+    }
     std::array<std::string, 4> match_values;
     if (match) {
         if (match->player_count < 2 || match->player_count > 4 || match->is_spectator ||
@@ -329,6 +524,12 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
             arguments.push_back(value.c_str());
         arguments.push_back(match->bind_hostport);
         arguments.push_back(match->peer_hostport);
+        arguments.push_back("--netplay-aspect");
+        arguments.push_back(multiplayer_aspect_option.selected(profile.multiplayer_aspect).token);
+    } else {
+        arguments.push_back("--cards");
+        for (size_t slot = 0; slot < profile.card_paths.size(); ++slot)
+            arguments.push_back(profile.card_enabled[slot] ? profile.card_paths[slot].c_str() : "-");
     }
     arguments.push_back(nullptr);
     SDL_Process* process = SDL_CreateProcess(arguments.data(), false);
@@ -391,26 +592,26 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     mods.package_count = mod_count;
     mods.package_get = mod_package;
     mods.set_enabled = set_mod;
-    mods.option_get = interpolation_option;
-    mods.choice_get = interpolation_choice;
-    mods.set_option = set_interpolation_option;
+    mods.option_get = mod_option;
+    mods.choice_get = mod_choice;
+    mods.set_option = set_mod_option;
     mods.feature_count = mod_count;
     mods.feature_get = mod_feature;
     mods.feature_enable = set_feature;
     mods.feature_option_get = [](void* context, const char* package, const char* feature,
                                  int index, RecompLauncherCModOption* out) {
         return package && feature && !std::strcmp(package, feature)
-            ? interpolation_option(context, package, index, out) : 0;
+            ? mod_option(context, package, index, out) : 0;
     };
     mods.feature_choice_get = [](void* context, const char* package, const char* feature,
                                  const char* option, int index, RecompLauncherCModChoice* out) {
         return package && feature && !std::strcmp(package, feature)
-            ? interpolation_choice(context, package, option, index, out) : 0;
+            ? mod_choice(context, package, option, index, out) : 0;
     };
     mods.feature_set_option = [](void* context, const char* package, const char* feature,
                                  const char* option, const char* value) {
         return package && feature && !std::strcmp(package, feature)
-            ? set_interpolation_option(context, package, option, value) : 0;
+            ? set_mod_option(context, package, option, value) : 0;
     };
 
     const std::string config = (fs::u8path(profile.directory) / "ui.ini").u8string();
@@ -434,7 +635,9 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     game.persist_setup_ctx = &profile;
     game.config_path = config.c_str();
     game.keybinds_path = binds.c_str();
-    game.lock_device = 1;
+    game.num_players = 4;
+    game.lock_device = !controller_profiles;
+    game.settings_bindings = controller_profiles;
     game.mods = &mods;
 #if ECHOES_NETPLAY
     RecompNetplayHostHooks netplay{};
@@ -470,6 +673,16 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     settings.volume = 100;
     settings.audio_freq = 48000;
     copy(settings.bios_path, profile.bios);
+    for (size_t slot = 0; slot < profile.card_paths.size(); ++slot) {
+        if (profile.card_paths[slot].empty()) {
+            const auto path = fs::u8path(profile.directory) / (slot == 0 ? "MemoryCardA.raw" : "MemoryCardB.raw");
+            echoes::cards::ensure(path, static_cast<unsigned>(slot));
+            profile.card_paths[slot] = path.u8string();
+        }
+        if (profile.card_paths[slot].size() >= sizeof(settings.memcard_path[slot]))
+            throw std::runtime_error("The memory-card path is too long.");
+        copy(settings.memcard_path[slot], profile.card_paths[slot]);
+    }
     const char* base = SDL_GetBasePath();
     if (!base)
         throw std::runtime_error(SDL_GetError());
@@ -477,16 +690,44 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     char chosen[4096]{};
     // Shared UI fallbacks also use the process directory for preference files.
     fs::current_path(fs::u8path(profile.directory));
-    if (controller_profiles && !fs::exists("controllers.cfg") &&
-        !gcnllr::gamecube_input::save("controllers.cfg", gcnllr::gamecube_input::defaults()))
-        throw std::runtime_error("The default controller settings could not be saved.");
+    auto pads = gcnllr::gamecube_input::defaults();
+    RecompLauncherCSettings defaults = settings;
+    if (controller_profiles) {
+        if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD))
+            throw std::runtime_error(SDL_GetError());
+        // Keep SDL instance IDs valid until we consume the shared picker's result.
+        recomp_launcher_set_preserve_sdl(1);
+        if (fs::exists("controllers.cfg") && !gcnllr::gamecube_input::load("controllers.cfg", pads))
+            throw std::runtime_error("The controller settings could not be read.");
+        echoes::controllers::read(defaults, gcnllr::gamecube_input::defaults(), {});
+        echoes::controllers::read(settings, pads, gcnllr::gamecube_input::connected_devices());
+        game.default_settings = &defaults;
+    }
     recomp_launcher_set_window_hidden(background);
     while (true) {
         settings.netplay_launch = {};
+        for (size_t slot = 0; slot < profile.card_enabled.size(); ++slot)
+            settings.memcard_enabled[slot] = profile.card_enabled[slot] ? 1 : -1;
+        echoes::cards::begin_ui();
         const int result = recomp_launcher_run_window(title_name, &settings, &game, assets.c_str(),
                                                        profile.disc.c_str(), chosen, sizeof(chosen));
-        if (result == RECOMP_LAUNCHER_RESULT_QUIT)
+        if (controller_profiles &&
+            (result == RECOMP_LAUNCHER_RESULT_QUIT || result == RECOMP_LAUNCHER_RESULT_LAUNCH)) {
+            echoes::controllers::apply(pads, settings, gcnllr::gamecube_input::connected_devices());
+            if (!gcnllr::gamecube_input::save("controllers.cfg", pads))
+                throw std::runtime_error("The controller settings could not be saved.");
+        }
+        if (result == RECOMP_LAUNCHER_RESULT_QUIT || result == RECOMP_LAUNCHER_RESULT_LAUNCH) {
+            for (size_t slot = 0; slot < profile.card_paths.size(); ++slot) {
+                profile.card_paths[slot] = settings.memcard_path[slot];
+                profile.card_enabled[slot] = settings.memcard_enabled[slot] > 0;
+            }
+        }
+        if (result == RECOMP_LAUNCHER_RESULT_QUIT) {
+            if (!profile.save())
+                throw std::runtime_error("The launcher profile could not be saved.");
             return 0;
+        }
         if (result != RECOMP_LAUNCHER_RESULT_LAUNCH)
             throw std::runtime_error("The shared launcher could not open.");
         if (persist_setup(&profile, chosen, settings.bios_path) != 0)
@@ -500,6 +741,7 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
                 recomp_netplay_host_set_runtime_error(error.what());
             }
             recomp_netplay_host_begin_soft_return(&game, 1);
+            profile.refresh_sensitivity();
             continue;
         }
 #endif
