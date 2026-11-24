@@ -66,7 +66,7 @@ the match keeps running while the settings menu has your input.
 | Charge Boost Ball | Hold Shift, then release to boost |
 | Hold Spider Ball | Hold right click in Morph Ball |
 | Lay a Power Bomb | E in Morph Ball |
-| Lock on, scan, or grapple | Shift in first person |
+| Lock on, scan, or use the Grapple Beam | F or Shift in first person. Hold when the grapple icon lights up. |
 | Select Power, Dark, Light, or Annihilator Beam | 1, 2, 3, 4 |
 | Previous or next unlocked visor | Mouse 4 or Mouse 5 (Q or R also works) |
 | Open the map | Tab |

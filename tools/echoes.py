@@ -450,15 +450,25 @@ def bind_keyboard_mouse(output: Path, binding: dict) -> None:
                     "    const bool mouse_aim = dr_native_echoes_mouse_camera(cpu,mem,r[30],work);\n"
                     "    if (mouse_aim) r[0] = 1;\n"
                 )
-                body = "    extern bool dr_native_echoes_mouse_camera(DrNativeCpu*,u8*,u32,u64);\n" + body
+                body = (
+                    "    extern bool dr_native_echoes_mouse_camera(DrNativeCpu*,u8*,u32,u64);\n"
+                    "    extern void dr_native_echoes_mouse_camera_bob(DrNativeCpu*,u8*,u32,u64);\n"
+                ) + body
                 body = replace_once(body, anchor, anchor.replace(flag_read, flag_read + gate))
                 pitch_sum = "    f[28].lane[1] = f[28].lane[0] = (f32)(f[29].lane[0] + f[26].lane[0]);\n"
                 body = replace_once(body, pitch_sum, pitch_sum + "    if (mouse_aim) goto loc_801AEFC8;\n")
+                # The controller's jump and fall look-down assist replaces
+                # the desired view direction. Keep the mouse aim it would overwrite.
+                air_look = "loc_801AF26C: ;\n"
+                body = replace_once(body, air_look, air_look + "    if (mouse_aim) goto loc_801AF3FC;\n")
                 # The unassisted camera limits the rotation between two
                 # directions per update. A half turn admits their full angle.
                 rotation_limit = "loc_801AF5D0: ;\n"
                 body = replace_once(body, rotation_limit, rotation_limit +
                     "    if (mouse_aim) f[28].lane[1] = f[28].lane[0] = 3.14159265358979323846f;\n")
+                camera_bob = "loc_801B0120: ;\n"
+                body = replace_once(body, camera_bob, camera_bob +
+                    "    if (mouse_aim) dr_native_echoes_mouse_camera_bob(cpu,mem,r[1]+0x7A0u,work);\n")
             else:
                 body = "    int mouse_visor_step = 0;\n" + body
                 cycle = f'loc_{binding["visor_cycle_entry"]}: ;\n'

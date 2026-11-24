@@ -47,6 +47,14 @@ bool dr_native_echoes_mouse_camera(DrNativeCpu* cpu, u8* mem, u32 player, u64 wo
     return first_person_mouse(cpu, mem, player, work, GCNLLR_MOUSE_NO_ACTIVATE, &input);
 }
 
+void dr_native_echoes_mouse_camera_bob(DrNativeCpu* cpu, u8* mem, u32 transform, u64 work) {
+    // Keep the eye movement without rotating the direction set by the mouse.
+    for (u32 row = 0; row < 3; ++row) {
+        for (u32 col = 0; col < 3; ++col)
+            write_float(cpu, mem, transform + (row * 4 + col) * sizeof(float), row == col ? 1.f : 0.f, work);
+    }
+}
+
 bool dr_native_echoes_mouse_aim(DrNativeCpu* cpu, u8* mem, u32 player, u64 work) {
     GcnllrKeyboardMouseInput input;
     if (!first_person_mouse(cpu, mem, player, work, GCNLLR_MOUSE_TAKE_AIM, &input))
