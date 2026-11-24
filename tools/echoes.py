@@ -438,8 +438,8 @@ def bind_keyboard_mouse(output: Path, binding: dict) -> None:
                     "      if (dr_native_echoes_mouse_aim(cpu,mem,r[31],work)) "
                     f'goto loc_{binding["aim_exit"]}; }}\n')
             elif action == "camera":
-                # Only the pitch block uses mouse aim. The other free-look
-                # checks still describe the original pad's animation state.
+                # Mouse aim supplies an angle, so leave it in radians through
+                # the pitch block and reuse the camera's final angle clamp.
                 flag_read = ("    { u32 ea = r[30] + 0x000005F1u;\n"
                              "    u32 value = dr_native_memory_read(cpu,mem,ea,1,true, work);\n"
                              "    r[0] = value;\n    }\n")
@@ -447,10 +447,18 @@ def bind_keyboard_mouse(output: Path, binding: dict) -> None:
                           "    cr = dr_native_compare(cr, xer, 0, r[0] < 0x00000000u, r[0] > 0x00000000u);\n"
                           "    if (dr_native_cond(cr, &ctr, 12, 2)) {\n    goto loc_801AF0B0;\n")
                 gate = (
-                    "    { extern bool dr_native_echoes_mouse_camera(DrNativeCpu*,u8*,u32,u64);\n"
-                    "      if (!r[0] && dr_native_echoes_mouse_camera(cpu,mem,r[30],work)) r[0] = 1; }\n"
+                    "    const bool mouse_aim = dr_native_echoes_mouse_camera(cpu,mem,r[30],work);\n"
+                    "    if (mouse_aim) r[0] = 1;\n"
                 )
+                body = "    extern bool dr_native_echoes_mouse_camera(DrNativeCpu*,u8*,u32,u64);\n" + body
                 body = replace_once(body, anchor, anchor.replace(flag_read, flag_read + gate))
+                pitch_sum = "    f[28].lane[1] = f[28].lane[0] = (f32)(f[29].lane[0] + f[26].lane[0]);\n"
+                body = replace_once(body, pitch_sum, pitch_sum + "    if (mouse_aim) goto loc_801AEFC8;\n")
+                # The unassisted camera limits the rotation between two
+                # directions per update. A half turn admits their full angle.
+                rotation_limit = "loc_801AF5D0: ;\n"
+                body = replace_once(body, rotation_limit, rotation_limit +
+                    "    if (mouse_aim) f[28].lane[1] = f[28].lane[0] = 3.14159265358979323846f;\n")
             else:
                 body = "    int mouse_visor_step = 0;\n" + body
                 cycle = f'loc_{binding["visor_cycle_entry"]}: ;\n'
