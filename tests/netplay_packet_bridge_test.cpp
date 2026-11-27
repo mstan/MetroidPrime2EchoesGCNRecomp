@@ -70,7 +70,7 @@ void status(const std::filesystem::path& root,const char* phase,int a=-1,int b=-
 }
 }
 int main(int argc,char** argv) {
-    if(argc!=7)return 2; // disc, BIOS folder, private test root, ports, normal|failure
+    if(argc!=7)return 2; // disc, BIOS folder, private test root, ports, normal|failure|mismatch
     const std::filesystem::path root=std::filesystem::u8path(argv[3]);
     try {
         std::filesystem::create_directories(root);
@@ -97,6 +97,7 @@ int main(int argc,char** argv) {
                 "--port",argv[4+i],"--background","--interpolation-fps","30","--netplay",
                 std::to_string(match.session_id),std::to_string(i),"2","01","0.0.0.0:0","",
                 "--netplay-mode","local","--netplay-pipe",pipe[0],pipe[1],pipe[2]};
+            if(i==1 && !std::strcmp(argv[6],"mismatch"))values[i].push_back("--netplay-blank-card-a");
             std::vector<const char*> arguments;
             for(const auto& value:values[i])arguments.push_back(value.c_str());
             bridges[i]->start(arguments);
@@ -114,7 +115,7 @@ int main(int argc,char** argv) {
             Sleep(2);
         }
         status(root,"finished",codes[0],codes[1]);
-        const bool failure=!std::strcmp(argv[6],"failure");
+        const bool failure=!std::strcmp(argv[6],"failure") || !std::strcmp(argv[6],"mismatch");
         return failure?(codes[0]!=0 && codes[1]!=0?0:1):(codes[0]==0 && codes[1]==0?0:1);
     } catch(const std::exception& error) {
         std::fprintf(stderr,"Process handoff check: %s\n",error.what());status(root,"failed");return 1;

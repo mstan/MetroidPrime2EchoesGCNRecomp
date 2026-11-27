@@ -56,7 +56,7 @@ extern bool dr_native_netplay_view_framing(DrNativeCpu*, float, float, float);
 
 bool dr_native_echoes_hide_single_player(void) {
     const char* value = getenv("ECHOES_HIDE_SINGLE_PLAYER");
-    return !value || strcmp(value, "0") != 0;
+    return value && strcmp(value, "0") != 0;
 }
 
 static u32 read(DrNativeCpu* cpu, u8* mem, u32 address, u32 size, u64 work) {

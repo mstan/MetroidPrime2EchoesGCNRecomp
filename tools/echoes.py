@@ -947,6 +947,24 @@ def retain_legacy_device_cache(directory: Path) -> None:
         seed_graphics_device_cache(directory, source)
 
 
+def netplay_compatibility(inputs: dict, ports: str, blank_card: bool,
+                          mode: str, semantic_mods: dict) -> tuple[str, dict]:
+    # File locations and presentation/controller preferences are local. Bind the
+    # complete verified binary/content closure and guest-visible match choices.
+    manifest = {
+        "schema": 1, "input_row": 1,
+        "executable": inputs["executable"]["sha256"],
+        "runtime_libraries": inputs["runtime_libraries"],
+        "disc": inputs["disc"]["sha256"],
+        "bios": {name: item["sha256"] for name, item in inputs["bios"].items()},
+        "module": inputs.get("module", {}).get("sha256"),
+        "ports": ports, "blank_card_a": blank_card, "mode": mode,
+        "semantic_mods": semantic_mods,
+    }
+    encoded = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("ascii")
+    return hashlib.sha256(encoded).hexdigest(), manifest
+
+
 def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: Path,
                     session: str, port: int, *, background: bool, diagnostics: bool,
                     fit_to_screen: bool, efb_scale: int | None = None,
@@ -1002,16 +1020,23 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
             pending_cache.replace(pipeline_cache)
     command = [str(executable), str(bios / "ipl.bin"), "--play", "--disc", str(disc),
                "--graphics", str(profile), str(display)]
+    compatibility = None
     if netplay:
         if netplay_mode == "local" and not features.get("local_rollback"):
             raise ValueError("This Echoes runtime does not support local rollback.")
         if netplay_pipe and (os.name != "nt" or not features.get("netplay_packet_pipe")):
             raise ValueError("This Echoes runtime does not support the private launcher packet pipe.")
-        hashes = [inputs["executable"]["sha256"], inputs["disc"]["sha256"],
-                  *[entry["sha256"] for _, entry in sorted(inputs["bios"].items())]]
-        if "module" in inputs:
-            hashes.append(inputs["module"]["sha256"])
-        identity = hashlib.sha256("".join(hashes).encode("ascii")).hexdigest()
+        if features.get("netplay_full_identity"):
+            identity, manifest = netplay_compatibility(inputs, netplay[3], netplay_blank_card,
+                netplay_mode, {"unlock_multiplayer_arenas": True,
+                    "hide_single_player": os.environ.get("ECHOES_HIDE_SINGLE_PLAYER", "0") != "0"})
+            compatibility = {"identity": identity, "manifest": manifest}
+        else:
+            hashes = [inputs["executable"]["sha256"], inputs["disc"]["sha256"],
+                      *[entry["sha256"] for _, entry in sorted(inputs["bios"].items())]]
+            if "module" in inputs:
+                hashes.append(inputs["module"]["sha256"])
+            identity = hashlib.sha256("".join(hashes).encode("ascii")).hexdigest()
         if features.get("netplay_input_replay"):
             if netplay_input is not None:
                 command.extend(("--netplay-play-input", str(netplay_input)))
@@ -1019,7 +1044,7 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
                 command.extend(("--netplay-record-input", str(out / "netplay-inputs.bin")))
         elif netplay_input is not None:
             raise ValueError("This Echoes runtime does not support netplay input playback.")
-        else:
+        elif not features.get("netplay_full_identity"):
             identity = identity[:8]
         command.extend(("--netplay", *netplay, identity))
         if "local_rollback" in features:
@@ -1080,6 +1105,7 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
                                      "widescreen_aspect": widescreen_aspect if widescreen else "off",
                                      "keyboard_mouse": bool(keyboard_mouse),
                                      "netplay": netplay is not None,
+                                     "netplay_compatibility": compatibility,
                                      "netplay_blank_card_a": netplay_blank_card,
                                      "netplay_input_playback": str(netplay_input) if netplay_input else None,
                                      "netplay_aspect": netplay_aspect if netplay else None,
