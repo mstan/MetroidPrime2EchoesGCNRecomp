@@ -471,11 +471,40 @@ int set_feature(void* context, const char* package, const char* feature, int ena
     return feature && package && !std::strcmp(feature, package) && set_mod(context, package, enabled);
 }
 
+struct RunnerPaths {
+    std::string python;
+    std::string script;
+    std::string work;
+};
+
+RunnerPaths runner_paths() {
+    RunnerPaths paths;
+    const char* directory = SDL_GetBasePath();
+    if (!directory)
+        throw std::runtime_error(SDL_GetError());
+    const auto base = fs::u8path(directory);
+    if (!ECHOES_PORTABLE_BUNDLE && !fs::is_regular_file(base / "echoes-build.json"))
+        return {python_path, runner_script, work_root};
+#ifdef _WIN32
+    paths.python = (base / "python" / "pythonw.exe").u8string();
+#else
+    paths.python = (base / "python" / "bin" / "python3").u8string();
+#endif
+    paths.script = (base / "tools" / "echoes.py").u8string();
+    paths.work = base.u8string();
+    if (!fs::is_regular_file(base / "echoes-build.json") ||
+        !fs::is_regular_file(fs::u8path(paths.python)) ||
+        !fs::is_regular_file(fs::u8path(paths.script)))
+        throw std::runtime_error("The game build is incomplete. Extract the complete ZIP before playing.");
+    return paths;
+}
+
 int launch_game(const Profile& profile, bool background, const std::string& debug_port,
                 const RecompLauncherCNetplayLaunch* match = nullptr) {
+    const auto runner = runner_paths();
     const std::string bios = fs::u8path(profile.bios).parent_path().u8string();
     const std::string interpolation_rate = std::to_string(profile.interpolation ? profile.interpolation_rate : 30);
-    std::vector<const char*> arguments{python_path, runner_script, "play", "--work-root", work_root,
+    std::vector<const char*> arguments{runner.python.c_str(), runner.script.c_str(), "play", "--work-root", runner.work.c_str(),
         "--profile", profile.directory.c_str(), "--disc", profile.disc.c_str(), "--bios", bios.c_str(),
         "--port", debug_port.c_str()};
     if (!profile.diagnostics)

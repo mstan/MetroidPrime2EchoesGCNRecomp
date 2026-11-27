@@ -1070,7 +1070,7 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
         command.extend(("--debug-port", str(port)))
     if background:
         command.extend(("--hidden", "--mute"))
-    env = environment(out, playback=not background)
+    env = environment(out, playback=not background, tools=False)
     env["GCNLLR_DEVICE_CACHE_DIRECTORY"] = str(device_cache)
     env["GCNLLR_DISC_PREFETCH_PLAN"] = str(ROOT / "runtime" / "disc-prefetch.txt")
     if efb_scale is not None:
@@ -1133,6 +1133,15 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
                               stderr=subprocess.STDOUT, creationflags=flags).returncode
 
 
+def runner_configuration(work: Path) -> dict:
+    receipt = json.loads((work / "echoes-build.json").read_text(encoding="utf-8"))
+    for key in ("native_host", "native_module"):
+        if receipt.get(key) is not None:
+            path = Path(receipt[key])
+            receipt[key] = str((path if path.is_absolute() else work / path).resolve())
+    return receipt
+
+
 def play(work: Path, bios: Path, disc: Path, profile: Path, port: int, *,
          background: bool, diagnostics: bool, fit_to_screen: bool, efb_scale: int | None = None,
          interpolation_fps: int | None = None, netplay: list[str] | None = None,
@@ -1145,7 +1154,7 @@ def play(work: Path, bios: Path, disc: Path, profile: Path, port: int, *,
     try:
         # Keep the lock until the runtime has flushed its shared SRAM and card.
         with lock_file(profile / "game.lock", "This Echoes profile is already in use."):
-            receipt = json.loads((work / "echoes-build.json").read_text(encoding="utf-8"))
+            receipt = runner_configuration(work)
             if interpolation_fps is None:
                 interpolation_fps = 0
                 if os.name == "nt" and receipt.get("runtime") == "recompcore":

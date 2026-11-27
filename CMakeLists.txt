@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 project(EchoesLauncher LANGUAGES C CXX)
+option(ECHOES_PORTABLE_BUNDLE "Use only the runtime bundled beside the launcher" OFF)
 
 set(ECHOES_WORK_ROOT "" CACHE PATH "Echoes work root containing echoes-build.json")
 if(NOT EXISTS "${ECHOES_WORK_ROOT}/echoes-build.json")
@@ -28,6 +29,9 @@ set(ECHOES_NETPLAY 0)
 set(ECHOES_LOCAL_ROLLBACK 0)
 set(ECHOES_PACKET_PIPE 0)
 string(JSON ECHOES_NATIVE_HOST ERROR_VARIABLE host_error GET "${runner}" native_host)
+if(NOT host_error AND NOT IS_ABSOLUTE "${ECHOES_NATIVE_HOST}")
+    cmake_path(ABSOLUTE_PATH ECHOES_NATIVE_HOST BASE_DIRECTORY "${ECHOES_WORK_ROOT}")
+endif()
 if(NOT host_error AND EXISTS "${ECHOES_NATIVE_HOST}")
     file(READ "${ECHOES_NATIVE_HOST}" native_host)
     string(JSON interpolation ERROR_VARIABLE interpolation_error
