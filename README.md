@@ -220,6 +220,21 @@ the same synchronized match. The launcher requires matching builds and the
 verified disc. Network play boots with isolated console settings and no
 memory card attached.
 
+On this experimental branch, build with `--netplay --game-state` for the
+function-native local rollback adapter. Select delay comparison or local mode
+before the match. Windows online launches retain the connected ICE agents in
+the launcher and carry datagrams through private inherited pipes to the Python
+consumer and runtime. The runtime owns synchronization and snapshots; the
+launcher retains player/seat routing. This uses the existing service contract
+and contains no relay-server changes.
+
+The bounded HLE evidence includes a 6,722-tick two-process Sidehopper run with
+180 ms one-way packet impairment and real replay, plus actual local-ICE
+launcher-process/Python/runtime checks for verified state agreement, normal
+exit and explicit transport failure. This is not complete online or game
+qualification. Deployed-service sign-in/direct/TURN checks, complete startup
+identity and measured budgets, broader gameplay and packaging remain open.
+
 For a clean-boot LAN playtest, pass `--netplay-blank-card-a` to every
 function-native lockstep peer. This mounts a freshly formatted, 251-block Slot A in
 each peer's memory for the session. The card mode is checked during startup.

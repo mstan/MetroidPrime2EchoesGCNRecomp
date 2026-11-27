@@ -633,6 +633,7 @@ def prepare_function_native(work: Path, compiler: Path, annotations: Path,
                             native_thp_video: bool = False, native_frame_wait: bool = False) -> Path:
     from common import digest, write_json
     from native_title import checked_checkout
+    from function_sdk import bind as bind_sdk, PROFILE as SDK_PROFILE
 
     checked_checkout(annotations, PROFILE["annotation_commit"])
     config = annotations / Path(PROFILE["annotation_config"]).parent
@@ -663,6 +664,8 @@ def prepare_function_native(work: Path, compiler: Path, annotations: Path,
                 "display_pixel_aspect_address": PROFILE["display_pixel_aspect_address"],
                 "arena_unlock": PROFILE["multiplayer_arena_unlock"],
                 "hide_single_player": PROFILE["hide_single_player"]}
+    identity['sdk_hle']={'profile':SDK_PROFILE,'generator':digest(ROOT/'gcnllr/tools/function_sdk.py'),
+                         'symbols':digest(symbols)}
     if native_thp_video:
         identity["native_thp_video"] = PROFILE["native_thp_video"]
     if native_frame_wait:
@@ -685,6 +688,8 @@ def prepare_function_native(work: Path, compiler: Path, annotations: Path,
             thp = identity["native_thp_video"]
             command.extend((thp["call"], thp["decoder"], str(thp["length_address_gpr"])))
         subprocess.run(command, check=True)
+        sdk_bindings=bind_sdk(output/'dol',symbols)
+        write_json(output/'sdk-native.json',{'profile':SDK_PROFILE,'bindings':sdk_bindings})
         match_adaptive_camera_frustum(output / "dol", identity["adaptive_camera_frustum"],
                                       identity["display_pixel_aspect_address"])
         fit_netplay_world(output / "dol")
@@ -720,6 +725,7 @@ def prepare_function_native(work: Path, compiler: Path, annotations: Path,
         title_mouse = (ROOT / "runtime" / "echoes_keyboard_mouse.c").as_posix()
         title_hud = (ROOT / "runtime" / "echoes_hud_layout.c").as_posix()
         pending.write_text(f'set(DR_NATIVE_NETPLAY_VIEW "{title_view}")\n'
+                           f'set(DR_NATIVE_SDK_BINDINGS "{SDK_PROFILE}")\n'
                            f'set(DR_NATIVE_KEYBOARD_MOUSE_SOURCE "{title_mouse}")\n'
                            f'set(DR_NATIVE_TITLE_HUD_SOURCE "{title_hud}")\n'
                            f'set(DR_NATIVE_NETPLAY_VIEW_ENTRY "{identity["netplay_draw_world"]}")\n' +
@@ -947,7 +953,8 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
                     interpolation_fps: int = 0, netplay: list[str] | None = None,
                     widescreen_aspect: str = "fit", netplay_aspect: str = "16:9",
                     keyboard_mouse: str | None = None, cards: list[str] | None = None,
-                    netplay_input: Path | None = None, netplay_blank_card: bool = False) -> int:
+                    netplay_input: Path | None = None, netplay_blank_card: bool = False,
+                    netplay_mode: str = "delay", netplay_pipe: list[int] | None = None) -> int:
     from common import environment, write_json
     from native_title import closure
 
@@ -996,6 +1003,10 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
     command = [str(executable), str(bios / "ipl.bin"), "--play", "--disc", str(disc),
                "--graphics", str(profile), str(display)]
     if netplay:
+        if netplay_mode == "local" and not features.get("local_rollback"):
+            raise ValueError("This Echoes runtime does not support local rollback.")
+        if netplay_pipe and (os.name != "nt" or not features.get("netplay_packet_pipe")):
+            raise ValueError("This Echoes runtime does not support the private launcher packet pipe.")
         hashes = [inputs["executable"]["sha256"], inputs["disc"]["sha256"],
                   *[entry["sha256"] for _, entry in sorted(inputs["bios"].items())]]
         if "module" in inputs:
@@ -1011,6 +1022,10 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
         else:
             identity = identity[:8]
         command.extend(("--netplay", *netplay, identity))
+        if "local_rollback" in features:
+            command.extend(("--netplay-mode", netplay_mode))
+        if netplay_pipe:
+            command.extend(("--netplay-pipe", *map(str,netplay_pipe)))
         if netplay_blank_card:
             command.append("--netplay-blank-card-a")
     else:
@@ -1075,6 +1090,19 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
                                      "interpolation_fps": interpolation_fps, "accepted": False})
     with (out / "run.log").open("xb") as log:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if netplay_pipe:
+            import _winapi
+            handles=netplay_pipe[:2]
+            startup=subprocess.STARTUPINFO()
+            startup.lpAttributeList={"handle_list":handles}
+            try:
+                for handle in handles:os.set_handle_inheritable(handle,True)
+                process=subprocess.Popen(command,cwd=out,env=env,stdout=log,
+                    stderr=subprocess.STDOUT,creationflags=flags,startupinfo=startup,close_fds=True)
+            finally:
+                # Only the runtime owns these inherited endpoints after spawn.
+                for handle in handles:_winapi.CloseHandle(handle)
+            return process.wait()
         return subprocess.run(command, cwd=out, env=env, stdout=log,
                               stderr=subprocess.STDOUT, creationflags=flags).returncode
 
@@ -1084,7 +1112,8 @@ def play(work: Path, bios: Path, disc: Path, profile: Path, port: int, *,
          interpolation_fps: int | None = None, netplay: list[str] | None = None,
          widescreen_aspect: str = "fit", netplay_aspect: str = "16:9",
          keyboard_mouse: str | None = None, cards: list[str] | None = None,
-         netplay_input: Path | None = None, netplay_blank_card: bool = False) -> int:
+         netplay_input: Path | None = None, netplay_blank_card: bool = False,
+         netplay_mode: str = "delay", netplay_pipe: list[int] | None = None) -> int:
     profile.mkdir(parents=True, exist_ok=True)
     session = f"play-{uuid4().hex}"
     try:
@@ -1126,7 +1155,8 @@ def play(work: Path, bios: Path, disc: Path, profile: Path, port: int, *,
                                        widescreen_aspect=widescreen_aspect,
                                        netplay_aspect=netplay_aspect,
                                        keyboard_mouse=keyboard_mouse, cards=cards,
-                                       netplay_input=netplay_input, netplay_blank_card=netplay_blank_card)
+                                       netplay_input=netplay_input, netplay_blank_card=netplay_blank_card,
+                                       netplay_mode=netplay_mode,netplay_pipe=netplay_pipe)
             else:
                 code = run(work, bios, disc, session, port, 0, profile=profile,
                            background=background, diagnostics=diagnostics, cards=cards)
@@ -1239,6 +1269,8 @@ def main() -> None:
                         help="Play a negotiated Recomp Net session with isolated console settings.")
     player.add_argument("--netplay-play-input", type=Path,
                         help="Replay recorded Recomp Net inputs locally using the --netplay seat and port map.")
+    player.add_argument("--netplay-mode",choices=("delay","local"),default="delay")
+    player.add_argument("--netplay-pipe",nargs=3,type=int,help=argparse.SUPPRESS)
     player.add_argument("--netplay-blank-card-a", action="store_true",
                         help="Use the volatile formatted Slot A card used by Play Echoes Netplay Test.")
     interpolation = player.add_mutually_exclusive_group()
@@ -1277,6 +1309,12 @@ def main() -> None:
             parser.error("--netplay-play-input requires --netplay")
         if args.netplay_blank_card_a and not args.netplay:
             parser.error("--netplay-blank-card-a requires --netplay")
+        if (args.netplay_mode!="delay" or args.netplay_pipe) and not args.netplay:
+            parser.error("The selected network transport/mode requires --netplay")
+        if args.netplay_pipe and (os.name!="nt" or args.netplay_play_input or
+                any(handle<=0 or handle>=2**(8*struct.calcsize('P')) for handle in args.netplay_pipe[:2]) or
+                args.netplay_pipe[0]==args.netplay_pipe[1] or args.netplay_pipe[2] not in (1,2,3)):
+            parser.error("Invalid private launcher packet pipe")
         raise SystemExit(play(work, args.bios.resolve(), args.disc.resolve(), args.profile.resolve(),
                               args.port, background=args.background,
                               diagnostics=not args.no_diagnostics,
@@ -1287,7 +1325,8 @@ def main() -> None:
                                interpolation_fps=args.interpolation_fps, netplay=args.netplay,
                               cards=args.cards,
                               netplay_input=args.netplay_play_input.resolve() if args.netplay_play_input else None,
-                              netplay_blank_card=args.netplay_blank_card_a))
+                              netplay_blank_card=args.netplay_blank_card_a,
+                              netplay_mode=args.netplay_mode,netplay_pipe=args.netplay_pipe))
 
 
 if __name__ == "__main__":
