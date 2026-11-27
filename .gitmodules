@@ -1,6 +1,8 @@
 [submodule "gcnllr"]
 	path = gcnllr
 	url = git@github.com:mstan/gcnllr.git
+	branch = experimental/local-rollback
 [submodule "third_party/recomp-ui"]
 	path = third_party/recomp-ui
 	url = https://github.com/RetroPortingToolKit/recomp-ui.git
+	branch = experimental/local-rollback

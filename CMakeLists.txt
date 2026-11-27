@@ -43,6 +43,9 @@ if(NOT host_error AND EXISTS "${ECHOES_NATIVE_HOST}")
         set(ECHOES_NETPLAY 1)
         string(JSON native_sha GET "${native_host}" sha256)
         string(SUBSTRING "${native_sha}" 0 24 ECHOES_NETPLAY_VERSION)
+        # Preserve the complete existing native-build hash inside the lobby's
+        # 31-character field while isolating this experimental dependency stack.
+        set(ECHOES_NETPLAY_VERSION "lr4-${ECHOES_NETPLAY_VERSION}")
     endif()
 endif()
 
