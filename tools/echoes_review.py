@@ -16,7 +16,8 @@ from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'gcnllr' / 'tools'))
 from common import digest, write_json
-from gcnllr import request
+from shared_workflow import workflow
+request = workflow.request
 
 
 class Review:
@@ -29,11 +30,7 @@ class Review:
         self.executable = Path(self.runtime['executable'])
         self.module = Path(module['module'])
         libraries = self.runtime['runtime_libraries']
-        expected = {self.executable: self.runtime['sha256'], self.module: module['sha256']}
-        expected.update({self.executable.with_name(name): value for name, value in libraries.items()})
-        for path, value in expected.items():
-            if digest(path) != value:
-                raise RuntimeError(f'The prepared build has changed at {path.name}.')
+        workflow.artifact_closure(self.path('runtime_receipt'), self.path('module_receipt'))
         if not self.runtime['configuration']['game_state']:
             raise RuntimeError('The review build lacks current-build checkpoint support.')
         hashes = [self.runtime['sha256'], module['sha256'], *sorted(libraries.values())]
@@ -63,8 +60,7 @@ class Review:
         with socket.socket() as listener:
             listener.bind(('127.0.0.1', 0))
             self.port = listener.getsockname()[1]
-        self.session = self.directory / 'sessions' / uuid4().hex
-        (self.session / 'data').mkdir(parents=True)
+        self.session = workflow.prepare_session(self.directory, uuid4().hex, fresh=True)['session']
         cache = self.directory / 'cache'
         cache.mkdir(exist_ok=True)
         env = dict(os.environ)

@@ -8,6 +8,10 @@ Initialize the engine and its shared cores with
 `git submodule update --init --recursive`. Use your original disc and GameCube
 firmware. Keep extracted content, generated code, saves and logs outside Git.
 
+Preparation utilities are pinned separately in `gcnllr-tools`; initialize them
+with `git submodule update --init gcnllr-tools`. They share disc, artifact,
+request and dependency guards while the `gcnllr` runtime pin stays independent.
+
 ## Launcher
 
 Build the native GX runner using the steps below, then build the recomp-ui
