@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #pragma once
+#cmakedefine01 ECHOES_PORTABLE_BUNDLE
 
 inline constexpr char title_name[] = "@ECHOES_name@";
 inline constexpr char disc_id[] = "@ECHOES_disc_id@";
@@ -17,6 +18,8 @@ inline constexpr bool efb_supersampling = @ECHOES_EFB_SUPERSAMPLING@;
 inline constexpr bool scanout_interpolation = @ECHOES_SCANOUT_INTERPOLATION@;
 inline constexpr bool keyboard_mouse_supported = @ECHOES_KEYBOARD_MOUSE@;
 #define ECHOES_NETPLAY @ECHOES_NETPLAY@
+#define ECHOES_LOCAL_ROLLBACK @ECHOES_LOCAL_ROLLBACK@
+#define ECHOES_PACKET_PIPE @ECHOES_PACKET_PIPE@
 #if ECHOES_NETPLAY
 inline constexpr char netplay_version[] = "@ECHOES_NETPLAY_VERSION@";
 inline constexpr char disc_sha256[] = "@ECHOES_disc_sha256@";

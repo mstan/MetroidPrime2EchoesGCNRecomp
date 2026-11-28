@@ -28,6 +28,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include "netplay_packet_bridge.hpp"
 
 namespace {
 namespace fs = std::filesystem;
@@ -470,11 +471,40 @@ int set_feature(void* context, const char* package, const char* feature, int ena
     return feature && package && !std::strcmp(feature, package) && set_mod(context, package, enabled);
 }
 
+struct RunnerPaths {
+    std::string python;
+    std::string script;
+    std::string work;
+};
+
+RunnerPaths runner_paths() {
+    RunnerPaths paths;
+    const char* directory = SDL_GetBasePath();
+    if (!directory)
+        throw std::runtime_error(SDL_GetError());
+    const auto base = fs::u8path(directory);
+    if (!ECHOES_PORTABLE_BUNDLE && !fs::is_regular_file(base / "echoes-build.json"))
+        return {python_path, runner_script, work_root};
+#ifdef _WIN32
+    paths.python = (base / "python" / "pythonw.exe").u8string();
+#else
+    paths.python = (base / "python" / "bin" / "python3").u8string();
+#endif
+    paths.script = (base / "tools" / "echoes.py").u8string();
+    paths.work = base.u8string();
+    if (!fs::is_regular_file(base / "echoes-build.json") ||
+        !fs::is_regular_file(fs::u8path(paths.python)) ||
+        !fs::is_regular_file(fs::u8path(paths.script)))
+        throw std::runtime_error("The game build is incomplete. Extract the complete ZIP before playing.");
+    return paths;
+}
+
 int launch_game(const Profile& profile, bool background, const std::string& debug_port,
                 const RecompLauncherCNetplayLaunch* match = nullptr) {
+    const auto runner = runner_paths();
     const std::string bios = fs::u8path(profile.bios).parent_path().u8string();
     const std::string interpolation_rate = std::to_string(profile.interpolation ? profile.interpolation_rate : 30);
-    std::vector<const char*> arguments{python_path, runner_script, "play", "--work-root", work_root,
+    std::vector<const char*> arguments{runner.python.c_str(), runner.script.c_str(), "play", "--work-root", runner.work.c_str(),
         "--profile", profile.directory.c_str(), "--disc", profile.disc.c_str(), "--bios", bios.c_str(),
         "--port", debug_port.c_str()};
     if (!profile.diagnostics)
@@ -505,11 +535,15 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
         arguments.push_back(mouse_settings.c_str());
     }
     std::array<std::string, 4> match_values;
+    std::array<std::string, 3> packet_pipe_values;
+#if defined(_WIN32) && ECHOES_NETPLAY && ECHOES_PACKET_PIPE
+    std::unique_ptr<echoes::netplay::PacketBridge> packet_bridge;
+#endif
     if (match) {
         if (match->player_count < 2 || match->player_count > 4 || match->is_spectator ||
-            match->host_spectates || match->transport_ice_hub || match->rollback ||
+            match->host_spectates || (match->rollback && !ECHOES_LOCAL_ROLLBACK) ||
             match->local_slot < 0 || match->local_slot >= match->player_count)
-            throw std::runtime_error("Echoes requires a seated delay-sync match.");
+            throw std::runtime_error("This Echoes build cannot run the selected match configuration.");
         match_values[0] = std::to_string(match->session_id);
         match_values[1] = std::to_string(match->local_slot);
         match_values[2] = std::to_string(match->input_delay);
@@ -526,12 +560,31 @@ int launch_game(const Profile& profile, bool background, const std::string& debu
         arguments.push_back(match->peer_hostport);
         arguments.push_back("--netplay-aspect");
         arguments.push_back(multiplayer_aspect_option.selected(profile.multiplayer_aspect).token);
+        if(ECHOES_LOCAL_ROLLBACK) {
+            arguments.push_back("--netplay-mode");
+            arguments.push_back(match->rollback?"local":"delay");
+        }
+        if(match->transport_ice_hub) {
+#if defined(_WIN32) && ECHOES_NETPLAY && ECHOES_PACKET_PIPE
+            packet_bridge=std::move(echoes::netplay::prepared_bridge);
+            if(!packet_bridge || !packet_bridge->matches(*match))
+                throw std::runtime_error("The established game connection was not retained for launch.");
+            packet_pipe_values=packet_bridge->create_pipe();
+            arguments.push_back("--netplay-pipe");
+            for(const auto& value:packet_pipe_values)arguments.push_back(value.c_str());
+#else
+            throw std::runtime_error("This Echoes build cannot hand an ICE connection to its game runtime.");
+#endif
+        }
     } else {
         arguments.push_back("--cards");
         for (size_t slot = 0; slot < profile.card_paths.size(); ++slot)
             arguments.push_back(profile.card_enabled[slot] ? profile.card_paths[slot].c_str() : "-");
     }
     arguments.push_back(nullptr);
+#if defined(_WIN32) && ECHOES_NETPLAY && ECHOES_PACKET_PIPE
+    if(packet_bridge)return packet_bridge->run(arguments);
+#endif
     SDL_Process* process = SDL_CreateProcess(arguments.data(), false);
     if (!process)
         throw std::runtime_error(SDL_GetError());
@@ -648,21 +701,31 @@ int run_launcher(int argc, char** argv, bool& background, std::string& profile_d
     netplay.platform = "gamecube";
     netplay.input_player = 0;
     netplay.netplay_max_players = 4;
-    netplay.netplay_delay_sync_from_players = 2;
+    netplay.netplay_delay_sync_from_players = ECHOES_LOCAL_ROLLBACK?0:2;
     netplay.fill_match_caps = [](void*, const RecompLauncherCSettings*, RNetLobbyMatchCaps* caps) {
-        caps->rollback = 0;
-        caps->input_prediction = 0;
+        if(!ECHOES_LOCAL_ROLLBACK)caps->rollback=0;
+        caps->input_prediction=caps->rollback?8:0;
     };
     if (recomp_netplay_host_init(&netplay))
         throw std::runtime_error("Recomp Net could not initialize.");
     const struct LobbyLifetime {
-        ~LobbyLifetime() { recomp_netplay_host_shutdown(); }
+        ~LobbyLifetime() {
+#if defined(_WIN32) && ECHOES_PACKET_PIPE
+            echoes::netplay::prepared_bridge.reset();
+#endif
+            recomp_netplay_host_shutdown();
+        }
     } lobby_lifetime;
-    rnet_lobby_set_relay_host_pref(0);
+    rnet_lobby_set_relay_host_pref(ECHOES_PACKET_PIPE?1:0);
+    if(ECHOES_PACKET_PIPE)rnet_lobby_set_relay_via_ice(1);
     RecompLauncherCNetplayCallbacks callbacks = *recomp_netplay_host_callbacks();
-    callbacks.rollback_set = nullptr;
+    if(!ECHOES_LOCAL_ROLLBACK)callbacks.rollback_set=nullptr;
     callbacks.input_prediction_set = nullptr;
-    callbacks.relay_via_ice_set = nullptr;
+    if(!ECHOES_PACKET_PIPE)callbacks.relay_via_ice_set=nullptr;
+#if defined(_WIN32) && ECHOES_PACKET_PIPE
+    echoes::netplay::original_callbacks=callbacks;
+    callbacks.fill_launch=echoes::netplay::prepare_launch;
+#endif
     game.netplay_supported = 1;
     game.netplay = &callbacks;
 #endif

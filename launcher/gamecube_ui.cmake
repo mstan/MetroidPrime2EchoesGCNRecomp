@@ -55,7 +55,7 @@ string(REPLACE "void draw_memcard_slot(LauncherModel* m, const LauncherTheme& th
     source "${source}")
 gamecube_extend("    if (th.background_style == 1) {"
                "    if (th.background_style == 2) {\n        draw_gamecube_background(bg, origin, size, ImGui::GetTime());\n        return;\n    }")
-gamecube_extend("void draw_verdict_block(LauncherModel* m, const LauncherTheme& th, float availw) {"
+gamecube_extend("void draw_verdict_block(LauncherModel* m, const LauncherTheme& th, float availw,"
     "bool is_gamecube_host(const LauncherModel* m) {\n    return m->profile && !strcmp(m->profile->id, \"gamecube\");\n}")
 string(REPLACE "kv_row(\"Disc image\", pending ? dash : (v.iso_ok ? \"Matches\" : \"Mismatch\"),"
     "kv_row(is_gamecube_host(m) ? \"Disc header\" : \"Disc image\", pending ? dash : (v.iso_ok ? \"Matches\" : \"Mismatch\")," source "${source}")
