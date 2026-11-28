@@ -4,3 +4,6 @@
 [submodule "third_party/recomp-ui"]
 	path = third_party/recomp-ui
 	url = https://github.com/RetroPortingToolKit/recomp-ui.git
+[submodule "gcnllr-tools"]
+	path = gcnllr-tools
+	url = git@github.com:mstan/gcnllr.git

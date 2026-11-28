@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 from uuid import uuid4
+from shared_workflow import workflow
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,59 +65,24 @@ def retail_rels(image, header: bytes) -> dict[str, bytes]:
 
 
 def prepare(disc: Path, work: Path, *, include_rels: bool = False) -> Path:
-    with disc.open("rb") as image:
-        header = image.read(0x440)
-        if (len(header) != 0x440 or header[:6].decode("ascii", errors="replace") != PROFILE["disc_id"]
-                or tuple(header[6:8]) != (PROFILE["disc_number"], PROFILE["revision"])
-                or header[0x1c:0x20] != bytes.fromhex("c2339f3d")
-                or disc.stat().st_size != PROFILE["disc_size"]):
-            raise ValueError("Expected the original G2ME01 revision 0 disc")
-        offset = struct.unpack_from(">I", header, 0x420)[0]
-        if not 0x440 <= offset <= PROFILE["disc_size"] - 0x100:
-            raise ValueError("DOL header lies outside the disc")
-        image.seek(offset)
-        dol_header = image.read(0x100)
-        offsets = struct.unpack_from(">18I", dol_header)
-        lengths = struct.unpack_from(">18I", dol_header, 0x90)
-        sections = [(start, size) for start, size in zip(offsets, lengths) if size]
-        if not sections or any(start < 0x100 for start, _ in sections):
-            raise ValueError("Invalid DOL section offsets")
-        length = max(start + size for start, size in sections)
-        if length > 16 * 1024 * 1024 or offset + length > PROFILE["disc_size"]:
-            raise ValueError("DOL extends outside the accepted bounds")
-        image.seek(offset)
-        payload = image.read(length)
-        if hashlib.sha256(payload).hexdigest() != PROFILE["dol_sha256"]:
-            raise ValueError("DOL differs from the verified revision")
-        image.seek(0x2440)
-        app_header = image.read(0x20)
-        entry, code_size, trailer_size = struct.unpack_from(">3I", app_header, 0x10)
-        if not (0 < code_size <= code_size + trailer_size <= 0x200000
-                and 0x81200000 <= entry < 0x81200000 + code_size):
-            raise ValueError("Invalid apploader layout")
-        apploader = app_header + image.read(code_size + trailer_size)
-        if hashlib.sha256(apploader).hexdigest() != PROFILE["apploader_sha256"]:
-            raise ValueError("Apploader differs from the verified revision")
-        image.seek(0)
-        disc_hash = hashlib.sha256()
-        for block in iter(lambda: image.read(1024 * 1024), b""):
-            disc_hash.update(block)
-        if disc_hash.hexdigest() != PROFILE["disc_sha256"]:
-            raise ValueError("Disc differs from the verified original")
-        modules = retail_rels(image, header) if include_rels else {}
+    prepared = workflow.read_original_disc(disc, PROFILE)
+    with disc.open('rb') as image:
+        modules = retail_rels(image, prepared['header']) if include_rels else {}
     work.mkdir(parents=True, exist_ok=True)
-    inputs = {work / "main.dol": payload, work / "apploader.img": apploader}
-    rel_root = work / "retail-rels"
+    rel_root = work / 'retail-rels'
     if include_rels:
         rel_root.mkdir(exist_ok=True)
-        inputs.update({rel_root / name: data for name, data in modules.items()})
-    for path, content in inputs.items():
-        if path.exists() and path.read_bytes() != content:
-            raise FileExistsError(f"Choose a fresh work root. Existing input differs: {path}")
-    for path, content in inputs.items():
-        if not path.exists():
-            with path.open("xb") as output:
-                output.write(content)
+        for name, content in modules.items():
+            path = rel_root / name
+            if path.exists() and path.read_bytes() != content:
+                raise FileExistsError(f'Choose a fresh work root. Existing input differs: {path}')
+    workflow.write_original_regions(prepared, work)
+    if include_rels:
+        for name, content in modules.items():
+            path = rel_root / name
+            if not path.exists():
+                with path.open('xb') as output:
+                    output.write(content)
     if include_rels:
         from common import write_json
         write_json(rel_root / "identity.json", {
@@ -949,7 +915,7 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
                     keyboard_mouse: str | None = None, cards: list[str] | None = None,
                     netplay_input: Path | None = None, netplay_blank_card: bool = False) -> int:
     from common import environment, write_json
-    from native_title import closure
+    closure = workflow.runtime_closure
 
     module = receipt.get("native_module")
     widescreen = fit_to_screen and not netplay
@@ -973,8 +939,7 @@ def play_recompcore(work: Path, receipt: dict, bios: Path, disc: Path, profile: 
         if identity["sha256"] != stamp["identity"]["firmware"][name]:
             raise ValueError(f"Firmware differs from the compiled input: {name}")
 
-    out = profile / "sessions" / session
-    out.mkdir(parents=True, exist_ok=False)
+    out = workflow.prepare_session(profile, session, fresh=True)["session"]
     # The profile lock also protects the renderer cache across Play sessions.
     device_cache = profile / "display-cache"
     device_cache.mkdir(exist_ok=True)
