@@ -43,7 +43,7 @@ def hide_single_player_node(output: Path, binding: dict) -> None:
     def pc(key):
         return f"{int(base[1], 16) + int(binding[key], 0):08X}"
 
-    entry = f"void dr_native_{pc('build_network')}(DrNativeCpu* cpu, u8* mem) {{\n"
+    entry = f"static void dr_native_body_{pc('build_network')}(DrNativeCpu* cpu, u8* mem) {{\n"
     branch = (
         "    if (dr_native_cond(cr, &ctr, 12, 2)) {\n"
         f"    goto loc_{pc('child_next')};\n"
@@ -71,7 +71,7 @@ def hide_single_player_node(output: Path, binding: dict) -> None:
 
 
 def hide_single_player_label(output: Path, binding: dict, active: str) -> None:
-    entry = f"void dr_native_{binding['text_renderer']}(DrNativeCpu* cpu, u8* mem) {{\n"
+    entry = f"static void dr_native_body_{binding['text_renderer']}(DrNativeCpu* cpu, u8* mem) {{\n"
     for shard in output.glob("native_[0-9]*.c"):
         source = shard.read_text(encoding="utf-8")
         if entry not in source:
@@ -90,7 +90,7 @@ def hide_single_player_label(output: Path, binding: dict, active: str) -> None:
 
 def match_adaptive_camera_frustum(output: Path, binding: dict, pixel_aspect: str) -> Path:
     constructor = f'{int(binding["constructor"], 0):08X}'
-    entry = f"void dr_native_{constructor}(DrNativeCpu* cpu, u8* mem) {{\n"
+    entry = f"static void dr_native_body_{constructor}(DrNativeCpu* cpu, u8* mem) {{\n"
     angle = "    f[25].lane[1] = f[25].lane[0] = (f32)(f[25].lane[0] * f[26].lane[0]);\n"
     callers = " ||\n        ".join(
         f"visibility_caller == {address}u" for address in binding["render_returns"])
@@ -146,7 +146,7 @@ def fit_netplay_world(output: Path) -> None:
         source = shard.read_text(encoding="utf-8")
         modified = False
         for address, call in tuple(sites.items()):
-            entry = f"void dr_native_{address}(DrNativeCpu* cpu, u8* mem) {{\n"
+            entry = f"static void dr_native_body_{address}(DrNativeCpu* cpu, u8* mem) {{\n"
             head, found, rest = source.partition(entry)
             if not found:
                 continue
@@ -170,7 +170,7 @@ def fit_netplay_world(output: Path) -> None:
 
 def match_adaptive_split_gui(output: Path, binding: dict, pixel_aspect: str) -> None:
     address = int(binding["camera_draw"], 0)
-    entry = f"void dr_native_{address:08X}(DrNativeCpu* cpu, u8* mem) {{\n"
+    entry = f"static void dr_native_body_{address:08X}(DrNativeCpu* cpu, u8* mem) {{\n"
     viewport = int(binding["viewport"], 0)
     scoreboard_scope = (
         "    extern bool dr_native_scoreboard_draw(const DrNativeCpu*);\n"
@@ -223,7 +223,7 @@ def match_adaptive_split_gui(output: Path, binding: dict, pixel_aspect: str) -> 
 
 def fit_front_end_camera(output: Path, binding: dict, pixel_aspect: str) -> None:
     address = int(binding["perspective"], 0)
-    entry = f"void dr_native_{address:08X}(DrNativeCpu* cpu, u8* mem) {{\n"
+    entry = f"static void dr_native_body_{address:08X}(DrNativeCpu* cpu, u8* mem) {{\n"
     tangent = "    f[4].lane[1] = f[4].lane[0] = (f32)(f[1].lane[0]);\n"
     for shard in output.glob("native_[0-9]*.c"):
         source = shard.read_text(encoding="utf-8")
@@ -266,7 +266,7 @@ def bind_keyboard_mouse(output: Path, binding: dict) -> None:
         source = shard.read_text(encoding="utf-8")
         modified = False
         for address, action in list(branches.items()):
-            entry = f"void dr_native_{address}(DrNativeCpu* cpu, u8* mem) {{\n"
+            entry = f"static void dr_native_body_{address}(DrNativeCpu* cpu, u8* mem) {{\n"
             head, matched, rest = source.partition(entry)
             if not matched:
                 continue
@@ -428,7 +428,7 @@ def bind_hud_anchors(output: Path, binding: dict) -> None:
         source = shard.read_text(encoding="utf-8")
         modified = False
         for address in tuple(functions):
-            entry = f"void dr_native_{address}(DrNativeCpu* cpu, u8* mem) {{\n"
+            entry = f"static void dr_native_body_{address}(DrNativeCpu* cpu, u8* mem) {{\n"
             head, matched, rest = source.partition(entry)
             if not matched:
                 continue
@@ -451,7 +451,7 @@ def bind_native_frame_wait(output: Path, binding: dict) -> None:
     caller = int(binding["caller"], 0)
     call = int(binding["call"], 0)
     callee = int(binding["callee"], 0)
-    entry = f"void dr_native_{caller:08X}(DrNativeCpu* cpu, u8* mem) {{\n"
+    entry = f"static void dr_native_body_{caller:08X}(DrNativeCpu* cpu, u8* mem) {{\n"
     guest_call = f"    dr_native_{callee:08X}(cpu, mem); }}"
     for shard in output.glob("native_[0-9]*.c"):
         source = shard.read_text(encoding="utf-8")
