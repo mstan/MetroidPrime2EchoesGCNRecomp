@@ -9,7 +9,11 @@
   "apploader_sha256": "64daccb86c80a7ac267038c99d8cc689feba8689d5d27a3f3f1ef0e0001a2333",
   "apploader_text_size": "0x1264",
   "apploader_callbacks": [
-    {"address": "0x812FFF80", "file_offset": "0x228", "size": "0x4C"}
+    {
+      "address": "0x812FFF80",
+      "file_offset": "0x228",
+      "size": "0x4C"
+    }
   ],
   "dol_sha256": "7621e7571e0ee4e098a40bc8a0a3647811bd944e43025229426c7deae1760684",
   "dol_sha1": "6ef9b491d0cc08bc81a124fdedb8bfaec34d0010",
@@ -17,7 +21,12 @@
   "adaptive_camera_frustum": {
     "constructor": "0x80302518",
     "world_projection_return": "0x8003B17C",
-    "render_returns": ["0x80039110", "0x8003B17C", "0x8003B3B4", "0x801E4D7C"]
+    "render_returns": [
+      "0x80039110",
+      "0x8003B17C",
+      "0x8003B3B4",
+      "0x801E4D7C"
+    ]
   },
   "adaptive_split_gui": {
     "scoreboard_projection": true,
@@ -95,5 +104,44 @@
   },
   "annotation_repository": "https://github.com/Phononenom/echoes",
   "annotation_commit": "d385ffc3b75768fb09d787281bd14677e544e4a5",
-  "annotation_config": "config/G2ME01/config.yml"
+  "annotation_config": "config/G2ME01/config.yml",
+  "application": {
+    "executable": "Metroid Prime 2 Echoes",
+    "profile_name": "Metroid Prime 2 Echoes",
+    "receipt": "echoes-build.json",
+    "cover": "assets/boxart.png",
+    "players": 4,
+    "widescreen": true,
+    "netplay": true,
+    "prefetch_plan": "runtime/disc-prefetch.txt",
+    "netplay_environment": {
+      "ECHOES_UNLOCK_MULTIPLAYER_ARENAS": "1"
+    }
+  },
+  "build": {
+    "recipe": "function-native",
+    "hooks": "runtime/hooks.py",
+    "annotations": "third_party/echoes",
+    "function_arguments": [
+      "function_native.replay_pad_read",
+      "function_native.os_link",
+      "function_native.os_unlink",
+      "function_native.timebase_wait",
+      "function_native.wait_digest",
+      "function_native.clock_digest",
+      "function_native.thread_save",
+      "function_native.thread_rfi",
+      "netplay_draw_world",
+      "netplay_draw_scoreboard"
+    ],
+    "sources": {
+      "DR_NATIVE_NETPLAY_VIEW": "runtime/echoes_netplay_view.c",
+      "DR_NATIVE_KEYBOARD_MOUSE_SOURCE": "runtime/echoes_keyboard_mouse.c",
+      "DR_NATIVE_TITLE_HUD_SOURCE": "runtime/echoes_hud_layout.c"
+    },
+    "entries": {
+      "DR_NATIVE_NETPLAY_VIEW_ENTRY": "netplay_draw_world",
+      "DR_NATIVE_NETPLAY_OVERLAY_ENTRY": "netplay_draw_scoreboard"
+    }
+  }
 }
