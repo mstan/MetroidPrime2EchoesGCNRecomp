@@ -16,7 +16,9 @@ from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'gcnllr' / 'tools'))
 from common import digest, write_json
-from shared_workflow import workflow
+import sys
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'gcnllr/tools'))
+import workflow_support as workflow
 request = workflow.request
 
 
