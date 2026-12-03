@@ -356,8 +356,7 @@ def bind_hud_anchors(output: Path, binding: dict) -> None:
     radar_draw = "    dr_native_8012F3C0(cpu, mem); }\n"
     hud_draw = "    dr_native_80275B28(cpu, mem); }\n"
     cannon_draw = f"    dr_native_{binding['view_cannon']}(cpu, mem); }}\n"
-    matrix_write = "    { u32 ea = r[4] + 0x00000000u;\n"
-    first_matrix_write = matrix_write + (
+    first_matrix_write = (
         "    dr_native_quant_store(cpu,mem,DR_NATIVE_GUEST_PC(0x8036C6FCu),ea,"
         "cpu->gqr[0],0,true, work,f[5]);\n"
     )
@@ -411,11 +410,12 @@ def bind_hud_anchors(output: Path, binding: dict) -> None:
               "    dr_native_echoes_hud_set_morph_ball(previous_morph_ball); }\n")],
         ),
         binding["position_matrix"]: (
+            "    DrNativeFloat hud_x01, hud_x23, hud_y01, hud_y23;\n"
             "    extern void dr_native_echoes_hud_position(DrNativeCpu*,u8*,u64,"
             "DrNativeFloat*,DrNativeFloat*,DrNativeFloat*,DrNativeFloat*,DrNativeFloat,DrNativeFloat);\n",
             [(first_matrix_write,
-              "    DrNativeFloat hud_x01 = f[5], hud_x23 = f[4];\n"
-              "    DrNativeFloat hud_y01 = f[3], hud_y23 = f[2];\n"
+              "    hud_x01 = f[5]; hud_x23 = f[4];\n"
+              "    hud_y01 = f[3]; hud_y23 = f[2];\n"
               "    if (lr == DR_NATIVE_GUEST_PC(0x802C2670u))\n"
               "        dr_native_echoes_hud_position(cpu,mem,work,&hud_x01,&hud_x23,&hud_y01,&hud_y23,f[1],f[0]);\n"
               + first_matrix_write.replace("work,f[5]", "work,hud_x01")),
