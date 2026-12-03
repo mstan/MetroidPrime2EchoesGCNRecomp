@@ -6,7 +6,8 @@ art and game-specific hook bodies. Native execution is the default; counted
 instruction fallback continues when compiled code is unavailable.
 
 Supply your original G2ME01 USA revision 0 disc and GameCube firmware directory containing
-`ipl.bin`, `dsp_rom.bin` and `dsp_coef.bin`. Original files are read-only inputs.
+`ipl.bin`. Native HLE sound needs no additional firmware. Original files
+are read-only inputs.
 Generated code and build output stay outside the source tree.
 
 ```powershell
