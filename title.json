@@ -120,6 +120,15 @@
   },
   "build": {
     "recipe": "function-native",
+    "selections": {
+      "function_stack_spans": true,
+      "service_stack": "native-memory",
+      "memory_cache": "visible",
+      "gx_copies": "gpu-owned",
+      "gx_frame_packets": true,
+      "gx_one_copy": true,
+      "persistent_geometry": true
+    },
     "hooks": "runtime/hooks.py",
     "annotations": "third_party/echoes",
     "function_arguments": [
@@ -132,7 +141,10 @@
       "function_native.thread_save",
       "function_native.thread_rfi",
       "netplay_draw_world",
-      "netplay_draw_scoreboard"
+      "netplay_draw_scoreboard",
+      "native_thp_video.call",
+      "native_thp_video.decoder",
+      "native_thp_video.length_address_gpr"
     ],
     "sources": {
       "DR_NATIVE_NETPLAY_VIEW": "runtime/echoes_netplay_view.c",
