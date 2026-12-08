@@ -33,6 +33,28 @@ Packages contain compiled code and launcher resources. Players supply their own
 disc and firmware; native saves and settings are separate from build output.
 Build success does not establish a gameplay or performance Pass.
 
+### Pipeline cache
+
+`runtime/initial_pipeline_cache.db` lists the render pipelines the game is known
+to use. Packages ship it beside the runtime, and Play compiles those pipelines
+in the background at start instead of when new content first appears. Each row
+is a render-state and shader-selection record that the renderer saved while
+the game ran. The file contains no disc data, compiled driver code or paths.
+The repository commits it as data. It cannot be rebuilt byte-for-byte from the
+disc because its contents depend on what was played. To grow it, play the
+game. Then merge that profile's cache into it with the committed tool. The
+profile's cache is `display-cache/SEED/pipeline_cache.db`, where SEED is the
+SHA-256 of the shipped file:
+
+```powershell
+python gcnllr/tools/pipeline_cache.py merge runtime/initial_pipeline_cache.db runtime/initial_pipeline_cache.db PROFILE/display-cache/SEED/pipeline_cache.db
+```
+
+The merge is a union with a fixed row order. It refuses caches from another
+schema or a different renderer configuration version, and reports what it
+added. After an engine update changes the configuration version, rebuild the
+file from new sessions. Alternatively, pass `--drop-older-config-versions`.
+
 ### Keyboard and mouse
 
 The **Mouse + Keyboard** mod is on by default for the keyboard-assigned player.

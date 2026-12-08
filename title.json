@@ -114,6 +114,7 @@
     "widescreen": true,
     "netplay": true,
     "prefetch_plan": "runtime/disc-prefetch.txt",
+    "pipeline_cache": "runtime/initial_pipeline_cache.db",
     "netplay_environment": {
       "ECHOES_UNLOCK_MULTIPLAYER_ARENAS": "1"
     }
