@@ -120,6 +120,15 @@
   },
   "build": {
     "recipe": "function-native",
+    "selections": {
+      "function_stack_spans": true,
+      "service_stack": "native-memory",
+      "memory_cache": "visible",
+      "gx_copies": "gpu-owned",
+      "gx_frame_packets": true,
+      "gx_one_copy": true,
+      "persistent_geometry": true
+    },
     "hooks": "runtime/hooks.py",
     "annotations": "third_party/echoes",
     "function_arguments": [
