@@ -33,27 +33,21 @@ Packages contain compiled code and launcher resources. Players supply their own
 disc and firmware; native saves and settings are separate from build output.
 Build success does not establish a gameplay or performance Pass.
 
-### Pipeline cache
+### Shader preparation
 
-`runtime/initial_pipeline_cache.db` lists the render pipelines the game is known
-to use. Packages ship it beside the runtime, and Play compiles those pipelines
-in the background at start instead of when new content first appears. Each row
-is a render-state and shader-selection record that the renderer saved while
-the game ran. The file contains no disc data, compiled driver code or paths.
-The repository commits it as data. It cannot be rebuilt byte-for-byte from the
-disc because its contents depend on what was played. To grow it, play the
-game. Then merge that profile's cache into it with the committed tool. The
-profile's cache is `display-cache/SEED/pipeline_cache.db`, where SEED is the
-SHA-256 of the shipped file:
+The engine prepares known graphics pipelines at startup and remembers new
+ones in the player profile. Gameplay Diagnostics records sessions for replay
+and can be turned off under Mods.
+
+`runtime/pipeline-recipes.json` contains the 197 graphics configurations
+collected for the original Echoes shader cache. It identifies the disc revision
+and renderer format. The packager converts it to a startup database. Drivers
+compile the pipelines locally. To extend the list with compatible recipes
+from your own play session, run the shared command and review the change.
 
 ```powershell
-python gcnllr/tools/pipeline_cache.py merge runtime/initial_pipeline_cache.db runtime/initial_pipeline_cache.db PROFILE/display-cache/SEED/pipeline_cache.db
+python gcnllr/tools/pipeline_cache.py merge-profile runtime/pipeline-recipes.json PROFILE --title title.json
 ```
-
-The merge is a union with a fixed row order. It refuses caches from another
-schema or a different renderer configuration version, and reports what it
-added. After an engine update changes the configuration version, rebuild the
-file from new sessions. Alternatively, pass `--drop-older-config-versions`.
 
 ### Keyboard and mouse
 
