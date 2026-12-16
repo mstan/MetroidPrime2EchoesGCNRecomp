@@ -122,6 +122,8 @@
   "build": {
     "recipe": "function-native",
     "selections": {
+      "game_state": true,
+      "render_pipeline": "retail",
       "function_stack_spans": true,
       "service_stack": "native-memory",
       "memory_cache": "visible",
