@@ -1,5 +1,16 @@
 # Metroid Prime 2: Echoes
 
+> [!WARNING]
+> **Early preview — playtesters wanted**
+>
+> This game boots and appears to run well, but hasn’t been tested from start to finish.
+>
+> We’re sharing the source to show what [gcnllr](https://github.com/mstan/gcnllr) can do and find early playtesters. Build from source or [join RAID](https://discord.gg/Ad9BwSzctP) to request a playtest build.
+
+![Metroid Prime 2: Echoes gameplay](docs/preview/01-two-player-match.jpg)
+
+<a href="docs/preview/02-morph-ball.jpg"><img src="docs/preview/02-morph-ball.jpg" width="49%" alt="Metroid Prime 2: Echoes — morph ball"></a> <a href="docs/preview/03-sidehopper-station.jpg"><img src="docs/preview/03-sidehopper-station.jpg" width="49%" alt="Metroid Prime 2: Echoes — sidehopper station"></a>
+
 This title uses the pinned **gcnllr** engine, its recomp-ui launcher, build entry
 and packager. This repository supplies the original disc identity, title data,
 art and game-specific hook bodies. Native execution is the default; counted
@@ -12,7 +23,7 @@ Generated code and build output stay outside the source tree.
 
 ```powershell
 git submodule update --init --recursive
-python gcnllr/tools/title.py --title title.json build --disc ORIGINAL.iso --bios FIRMWARE --work-root WORK --cache SHARED_CACHE --jobs 2
+python gcnllr/tools/title.py --title title.json build --disc ORIGINAL.iso --bios FIRMWARE --work-root WORK --cache SHARED_CACHE --quality release --jobs 4
 ```
 
 The engine fetches pinned annotation/compiler source and derives its inputs.
@@ -78,3 +89,13 @@ the match keeps running while the settings menu has your input.
 | Navigate game menus | W, A, S, D |
 | Confirm the highlighted menu item | Space or left click |
 | Go back in game menus | Backspace or right click |
+
+---
+
+<p align="center">
+  <sub><b>R.A.I.D. — Retro AI Development</b> · a Discord for AI-assisted retro reverse-engineering, decomp &amp; recomp</sub>
+</p>
+
+<p align="center">
+  <a href="https://discord.gg/Ad9BwSzctP"><img src=".github/raid-discord.png" alt="Join the Retro AI Development (R.A.I.D.) Discord" width="200"></a>
+</p>
